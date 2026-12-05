@@ -1,5 +1,46 @@
-(() => {
 'use strict';
+'require baseclass';
+'require poll';
+'require rpc';
+
+const getData = rpc.declare({ object: 'client_monitor', method: 'get_data',
+  params: ['client', 'interval'], reject: true, nobatch: true });
+const forceRefresh = rpc.declare({ object: 'client_monitor', method: 'force_refresh',
+  params: [], reject: true, nobatch: true });
+const updateCheck = rpc.declare({ object: 'client_monitor', method: 'update_check',
+  params: ['force'], reject: true, nobatch: true });
+
+function isFrame(data) {
+  return L.isObject(data) && !data.error && data._version === '3.0' &&
+    data._format === 'short_keys' && Number.isSafeInteger(data._ts) && data._ts > 0 &&
+    L.isObject(data.totals) && ['wan', 'lan', 'wireless', 'bridge', 'other'].every(key => L.isObject(data.groups?.[key]));
+}
+
+function denied(error) {
+  // LuCI puts controller and ubus status codes in RPCError.message.
+  return error?.name === 'RPCError' && /with (?:error -32002|ubus code 6):/.test(error.message);
+}
+
+function mount(root) {
+const lifetime = new AbortController(), timers = new Set(), frames = new Set();
+const DEFAULT_POLL_INTERVAL = 2, DEFAULT_UNIT = 'MB/s';
+let displayInterval = DEFAULT_POLL_INTERVAL, unit = DEFAULT_UNIT, panelOrder = [], bandOrder = [];
+const alive = () => !lifetime.signal.aborted && root.isConnected;
+function listen(target, event, fn, options = {}) {
+  target.addEventListener(event, fn, { ...options, signal: lifetime.signal });
+}
+function setTimeout(fn, ms) {
+  const id = window.setTimeout(() => { timers.delete(id); if (alive()) fn(); }, ms);
+  timers.add(id);
+  return id;
+}
+function clearTimeout(id) { timers.delete(id); window.clearTimeout(id); }
+function requestAnimationFrame(fn) {
+  const id = window.requestAnimationFrame(t => { frames.delete(id); if (alive()) fn(t); });
+  frames.add(id);
+  return id;
+}
+function cancelAnimationFrame(id) { frames.delete(id); window.cancelAnimationFrame(id); }
 
 // Settings and polling
 const GRAPH_DURATION_SEC = 300;
@@ -8,10 +49,10 @@ const MOBILE_EXP_KEY     = 'client_monitor_mobile_expanded';
 const PC_EXP_KEY         = 'client_monitor_pc_expanded';
 const LS_INTERVAL_KEY    = 'client_monitor_auto_interval';
 const LS_UNIT_KEY        = 'client_monitor_unit';
-// Use one ID per tab. Its server-side interval request expires when polling stops.
+// Each tab's requested interval expires when it stops polling.
 const CM_CLIENT_ID = 'cm_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
 
-// Wire keys, matching _key_map in collector.lua
+// Short keys from the v3 wire format.
 const KEY_MAP = {
   os: 'operstate',
   ty: 'type',
@@ -47,7 +88,7 @@ const KEY_MAP = {
   k: 'key'
 };
 
-// Add long-key aliases without dropping the original short keys.
+// Keep short keys for callers that still use them.
 function normalizeKeys(obj) {
   if (!obj || typeof obj !== 'object') return obj;
   
@@ -63,7 +104,6 @@ function normalizeKeys(obj) {
     }
   }
   
-  // Don't overwrite an explicit long-key value.
   for (const [shortKey, longKey] of Object.entries(KEY_MAP)) {
     if (shortKey in result && !(longKey in result)) {
       result[longKey] = normalizeKeys(result[shortKey]);
@@ -81,7 +121,6 @@ function normalizeKeys(obj) {
   return result;
 }
 
-// Accept either key format while callers still use both.
 function getKey(obj, key) {
   if (!obj) return undefined;
   
@@ -90,7 +129,6 @@ function getKey(obj, key) {
   const longKey = KEY_MAP[key];
   if (longKey && longKey in obj) return obj[longKey];
   
-  // Long-key callers may receive an unnormalized payload.
   for (const [short, long] of Object.entries(KEY_MAP)) {
     if (long === key && short in obj) return obj[short];
   }
@@ -98,18 +136,16 @@ function getKey(obj, key) {
   return undefined;
 }
 
-// MAC-only devices are treated as sub-APs rather than addressable clients.
+// A MAC without a usable IP identifies a sub-AP in this view.
 function isMacOnlyClient(client) {
   if (!client) return false;
   const mac = getKey(client, 'mac') || getKey(client, 'm');
   const ip = getKey(client, 'ip');
-  // Empty and unspecified addresses don't count as an IP.
   const ipStr = (ip || '').toString().trim();
   return !!mac && (!ipStr || ipStr === '*' || ipStr === '0.0.0.0' || ipStr === '::');
 }
 
-// Storage and event helpers
-// Run now if possible; otherwise keep at most one delayed call.
+// Keep the first deferred call's arguments.
 function throttle(fn, limitMs) {
   let lastCall = 0;
   let timeoutId = null;
@@ -122,7 +158,6 @@ function throttle(fn, limitMs) {
       lastCall = now;
       fn.apply(this, args);
     } else if (!timeoutId) {
-      // Keep the first deferred call instead of adding another timer.
       timeoutId = setTimeout(() => {
         lastCall = Date.now();
         timeoutId = null;
@@ -132,7 +167,7 @@ function throttle(fn, limitMs) {
   };
 }
 
-// Storage may be blocked or full; a failed save shouldn't break the UI.
+// localStorage can throw when blocked or full.
 function saveSetting(key, value) {
   try {
     localStorage.setItem(key, String(value));
@@ -141,7 +176,7 @@ function saveSetting(key, value) {
   }
 }
 
-// Use the fallback if storage throws; a missing key still returns null.
+// Missing keys return null; the fallback is only for storage errors.
 function getSetting(key, defaultValue = null) {
   try {
     return localStorage.getItem(key);
@@ -152,24 +187,22 @@ function getSetting(key, defaultValue = null) {
 }
 
 // Shared view state
-const allRenderers   = new Set();       // live graph renderers
+const allRenderers   = new Set();
 const macIpToggle    = {};              // identity key -> 'ip' or 'mac'
-let   prevSnapshot   = {};             // per-client rate baselines
-let   lastSeenTs     = null;           // last server timestamp
-let   ifaceRatesData = [];             // most recent interface data
-let   selectedIface  = null;           // selected interface name
-let   collectingRetryPending = false;  // only one warm-up retry timer
-let   collectingRetryCount = 0;        // consecutive warm-up retries
+let   prevSnapshot   = {};
+let   lastSeenTs     = null;
+let   ifaceRatesData = [];
+let   selectedIface  = null;
+let   collectingRetryTimer = null;
+let   collectingRetryCount = 0;
 const COLLECTING_MAX_RETRIES = 60;     // allow about 30 seconds for startup
-let   dataRequestInFlight = null;       // share overlapping get_data calls
-let   fetchInFlight = null;             // share overlapping render requests
-const LS_IFACE_KEY   = 'crm_iface';   // remembered interface choice
-const IFACE_BAND_KEY = '__iface__';    // key for the interface panel
+let   dataRequestInFlight = null;
+let   fetchInFlight = null;
+const LS_IFACE_KEY   = 'crm_iface';
+const IFACE_BAND_KEY = '__iface__';
 
-// Refresh controls shared with the polling handler.
 // Expanded cards are restored separately for each layout.
 const NetworkMonitor = {};
-window.NetworkMonitor = NetworkMonitor;
 const mobileExpanded = (() => {
   try {
     const stored = getSetting(MOBILE_EXP_KEY);
@@ -205,13 +238,14 @@ function savePcExpanded() {
 }
 
 // Client identity and formatting
-const qs       = id  => document.getElementById(id);
+const warningToast = document.getElementById('poll-warn-toast');
+const qs = id => root.querySelector('#' + CSS.escape(id));
 
-// Labels come from clients and APs; escape them before using innerHTML.
+// Escape client and AP labels before inserting HTML.
 const escapeHtml = s => String(s).replace(/[&<>"']/g,
   ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 
-// Match the CSS breakpoint, but always use the desktop layout in landscape.
+// Match the CSS breakpoint; landscape always uses desktop.
 const isMobile = () => {
   if (window.matchMedia('(orientation: landscape)').matches) {
     return false;
@@ -281,7 +315,7 @@ function formatBytesShort(bytes) {
 }
 
 function fmtRate(v) {
-  if (window._cm_unit === 'Mbps') {
+  if (unit === 'Mbps') {
     const mbps = v * 8 / 1e6;
     return mbps >= 1
       ? mbps.toFixed(2) + ' Mbps'
@@ -293,13 +327,12 @@ function fmtRate(v) {
 }
 
 // Client traffic rates
-// Reject counter jumps above 10 Gbit/s instead of adding spikes to the graph.
+// Reject rates above 10 Gbit/s as counter jumps.
 const MAX_PLAUSIBLE_RATE = 1.25e9;
 
 function computeRate(c, key, nowTs, isDuplicate = false) {
   const prev = prevSnapshot[key];
-  // A port can switch between physical and per-MAC nft counters.
-  // Never calculate a delta across those unrelated totals.
+  // Don't take a delta between physical and per-MAC counters.
   const src = c.ctr_src ?? null;
   if (!prev) {
     prevSnapshot[key] = { raw_rx: c.raw_rx, raw_tx: c.raw_tx, ts: nowTs, src };
@@ -318,7 +351,6 @@ function computeRate(c, key, nowTs, isDuplicate = false) {
   const dt = (nowTs - prev.ts) / 1000;
   if (dt <= 0) return { rxRateStr: fmtRate(0), txRateStr: fmtRate(0), rxRateNum: 0, txRateNum: 0 };
 
-  // A new counter source needs a new baseline.
   if (prev.src !== src) {
     prevSnapshot[key] = {
       raw_rx: c.raw_rx, raw_tx: c.raw_tx, ts: nowTs, src,
@@ -329,7 +361,6 @@ function computeRate(c, key, nowTs, isDuplicate = false) {
 
   let rxRateNum = Math.max(0, c.raw_rx - prev.raw_rx) / dt;
   let txRateNum = Math.max(0, c.raw_tx - prev.raw_tx) / dt;
-  // Ignore invalid rates and large jumps caused by counter resets.
   if (!(rxRateNum >= 0) || rxRateNum > MAX_PLAUSIBLE_RATE) rxRateNum = 0;
   if (!(txRateNum >= 0) || txRateNum > MAX_PLAUSIBLE_RATE) txRateNum = 0;
 
@@ -341,7 +372,6 @@ function computeRate(c, key, nowTs, isDuplicate = false) {
   return { rxRateStr: fmtRate(rxRateNum), txRateStr: fmtRate(txRateNum), rxRateNum, txRateNum };
 }
 
-// Signal and rate icons
 function renderWifiIcon(pct) {
   const dim = '#9aa4b2';
   let dotColor = dim, arc1Color = dim, arc2Color = dim;
@@ -380,22 +410,22 @@ const TX_ICON = `<span class="label-icon-right icon-small" aria-hidden="true">
 
 // Traffic graph renderer
 function createGraphRenderer({ graphEl, canvas, thresholdBytes = 1024 }) {
-  let samples = Math.round(GRAPH_DURATION_SEC / (window._cm_interval_sec || 2));
+  const events = new AbortController();
+  const canvasOn = (event, fn, options = {}) => canvas.addEventListener(event, fn, { ...options, signal: events.signal });
+  let samples = Math.round(GRAPH_DURATION_SEC / displayInterval);
   let rxHist  = new Array(samples).fill(0);
   let txHist  = new Array(samples).fill(0);
 
-  // Pointer interaction state
   let hoverIdx       = null;
   let pinnedVal      = null;  // selected sample follows the scrolling history
   let touchHideTimer = null;
   let lastTouchEnd   = 0;
 
-  // Statistics since the last reset
   let atMaxRx = 0, atMaxTx = 0;
   let atSumRx = 0, atSumTx = 0, atCount = 0;
 
   function fmtTip(bytes) {
-    if (window._cm_unit === 'Mbps') {
+    if (unit === 'Mbps') {
       const mbps = bytes * 8 / 1e6;
       if (mbps >= 1)  return mbps.toFixed(2) + ' Mbps';
       const kbps = bytes * 8 / 1000;
@@ -423,9 +453,8 @@ function createGraphRenderer({ graphEl, canvas, thresholdBytes = 1024 }) {
     ctx.closePath();
   }
 
-  // Pointer and touch handlers
   let _lastHoverT = 0;
-  canvas.addEventListener('mousemove', e => {
+  canvasOn('mousemove', e => {
     if (pinnedVal !== null) return;
     const now = performance.now();
     if (now - _lastHoverT < 33) return; // cap hover redraws at roughly 30 fps
@@ -433,9 +462,9 @@ function createGraphRenderer({ graphEl, canvas, thresholdBytes = 1024 }) {
     hoverIdx = getIdxFromX(e.clientX);
     markDirty();
   });
-  canvas.addEventListener('mouseleave', () => { if (pinnedVal === null) { hoverIdx = null; markDirty(); } });
+  canvasOn('mouseleave', () => { if (pinnedVal === null) { hoverIdx = null; markDirty(); } });
 
-  canvas.addEventListener('click', e => {
+  canvasOn('click', e => {
     e.stopPropagation();
     if (Date.now() - lastTouchEnd < 500) return; // ignore the click synthesized after a touch
     if (pinnedVal !== null) {
@@ -449,19 +478,19 @@ function createGraphRenderer({ graphEl, canvas, thresholdBytes = 1024 }) {
     markDirty();
   });
 
-  canvas.addEventListener('touchstart', e => {
+  canvasOn('touchstart', e => {
     e.stopPropagation();
     clearTimeout(touchHideTimer);
     if (pinnedVal === null) { hoverIdx = getIdxFromX(e.touches[0].clientX); markDirty(); }
   }, { passive: true });
 
-  canvas.addEventListener('touchmove', e => {
+  canvasOn('touchmove', e => {
     e.stopPropagation();
     clearTimeout(touchHideTimer);
     if (pinnedVal === null) { hoverIdx = getIdxFromX(e.touches[0].clientX); markDirty(); }
   }, { passive: true });
 
-  canvas.addEventListener('touchend', e => {
+  canvasOn('touchend', e => {
     e.stopPropagation();
     lastTouchEnd = Date.now();
     clearTimeout(touchHideTimer);
@@ -476,9 +505,9 @@ function createGraphRenderer({ graphEl, canvas, thresholdBytes = 1024 }) {
     markDirty();
   });
 
-  canvas.addEventListener('touchcancel', () => { hoverIdx = null; markDirty(); });
+  canvasOn('touchcancel', () => { hoverIdx = null; markDirty(); });
 
-  // Keep the context and dimensions until the next resize.
+  // Measure the canvas on resize, not on every draw.
   const _ctx = canvas.getContext('2d');
   let _dims = { innerW: 0, innerH: 0, topInset: 4, bottomInset: 4 };
   let _cachedPeak = 1;
@@ -508,7 +537,6 @@ function createGraphRenderer({ graphEl, canvas, thresholdBytes = 1024 }) {
     return _dims;
   }
 
-  // Paint the graph.
   function draw() {
     if (!_ctx) return;
     _ctx.globalAlpha = _fadeAlpha;
@@ -519,7 +547,7 @@ function createGraphRenderer({ graphEl, canvas, thresholdBytes = 1024 }) {
     const usableH = Math.max(6, innerH - topInset - bottomInset);
     const len     = Math.max(1, rxHist.length);
     const step    = innerW / (len - 1);
-    // Only rescan the histories after their data changes.
+    // Cache the peak until the history changes.
     if (_peakDirty) {
       let mx = 1;
       for (let i = 0; i < rxHist.length; i++) { if (rxHist[i] > mx) mx = rxHist[i]; if (txHist[i] > mx) mx = txHist[i]; }
@@ -552,7 +580,7 @@ function createGraphRenderer({ graphEl, canvas, thresholdBytes = 1024 }) {
     [peak, Math.round(peak * 2/3), Math.round(peak / 3)].forEach(tb => {
       const y  = v2y(tb);
       _ctx.beginPath(); _ctx.moveTo(0, y); _ctx.lineTo(innerW, y); _ctx.stroke();
-      const lbl = window._cm_unit === 'Mbps'
+      const lbl = unit === 'Mbps'
         ? (() => { const mbps = tb * 8 / 1e6; return mbps >= 1 ? mbps.toFixed(2) + ' Mbps' : (tb * 8 / 1000).toFixed(1) + ' Kbps'; })()
         : (() => { const kb = Math.round(tb / 1024); return kb >= 1024 ? (kb/1024).toFixed(2) + ' MB/s' : kb + ' KB/s'; })();
       if (!seen.has(lbl)) {
@@ -580,7 +608,6 @@ function createGraphRenderer({ graphEl, canvas, thresholdBytes = 1024 }) {
     });
     _ctx.restore();
 
-    // Draw each series with a shaded area below it.
     function drawArea(data, stroke, fillRgb, fillAlpha) {
       _ctx.save();
       _ctx.beginPath();
@@ -709,7 +736,6 @@ function createGraphRenderer({ graphEl, canvas, thresholdBytes = 1024 }) {
         roRafId = requestAnimationFrame(() => {
           roRafId = null;
           resizeCanvas();
-          // A running fade draws directly; otherwise queue a redraw.
           if (_fadeRaf) draw(); else markDirty();
         });
       });
@@ -726,11 +752,15 @@ function createGraphRenderer({ graphEl, canvas, thresholdBytes = 1024 }) {
   }
 
   function stop() {
+    events.abort();
     _active = false;
     if (rafId)   { cancelAnimationFrame(rafId); rafId = null; }
     if (roRafId) { cancelAnimationFrame(roRafId); roRafId = null; }
     if (ro)    { try { ro.disconnect(); } catch { } ro = null; }
     if (io)    { try { io.disconnect(); } catch { } io = null; }
+    if (_fadeRaf && _fadeRaf !== 1) cancelAnimationFrame(_fadeRaf);
+    _fadeRaf = null;
+    ++_fadeGen;
     clearTimeout(touchHideTimer);
     pinnedVal = null;
     hoverIdx  = null;
@@ -767,7 +797,7 @@ function createGraphRenderer({ graphEl, canvas, thresholdBytes = 1024 }) {
   }
 
   function reconfigure() {
-    const n = Math.round(GRAPH_DURATION_SEC / (window._cm_interval_sec || 2));
+    const n = Math.round(GRAPH_DURATION_SEC / (displayInterval || 2));
     if (n === samples) return;
     rxHist  = resample(rxHist, samples, n);
     txHist  = resample(txHist, samples, n);
@@ -800,16 +830,15 @@ function createGraphRenderer({ graphEl, canvas, thresholdBytes = 1024 }) {
     if (_fadeRaf && _fadeRaf !== 1) cancelAnimationFrame(_fadeRaf);
     _fadeAlpha = 0;
     _fadeRaf = 1;    // block normal redraws before scheduling the fade
-    resizeCanvas();  // size the canvas before the first frame
+    resizeCanvas();
     draw();          // start transparent
     const t0 = performance.now();
     _fadeRaf = requestAnimationFrame(function tick() {
-      if (gen !== _fadeGen) return; // a newer fade took over
+      if (gen !== _fadeGen) return;
       const p = Math.min(1, (performance.now() - t0) / dur);
       _fadeAlpha = p * p * (3 - 2 * p);
       draw();
       _fadeRaf = p < 1 ? requestAnimationFrame(tick) : null;
-      // Normal redraws resume when the fade finishes.
     });
   }
 
@@ -829,8 +858,7 @@ function createGraphRenderer({ graphEl, canvas, thresholdBytes = 1024 }) {
       } else {
         _fadeAlpha = 0;
         draw();
-        // Keep later resize redraws transparent while the card collapses.
-        // fadeIn restores visibility when the card opens again.
+        // Keep resize redraws transparent while the card collapses.
         _fadeRaf = null;
         if (onDone) onDone();
       }
@@ -842,12 +870,10 @@ function createGraphRenderer({ graphEl, canvas, thresholdBytes = 1024 }) {
            getSeries: () => ({ rx: rxHist.slice(), tx: txHist.slice() }) };
 }
 
-// Devices behind a bridge
 function buildSubClients(sub_clients, excludeMac) {
   if (!sub_clients || !sub_clients.length) return null;
   const own = (excludeMac || '').toLowerCase();
 
-  // Exclude the bridge itself, duplicate MACs and MAC-only sub-APs.
   const seen = new Set();
   const list = [];
   sub_clients.forEach(sc => {
@@ -855,7 +881,6 @@ function buildSubClients(sub_clients, excludeMac) {
     const m = (mac || '').toLowerCase();
     const ip = getKey(sc, 'ip');
     
-    // Require a usable IP before showing the device in this list.
     const hasValidIp = ip !== undefined && ip !== null && ip.toString().trim() !== '';
     if (m && m !== own && !seen.has(m) && !isMacOnlyClient(sc) && hasValidIp) {
       seen.add(m);
@@ -897,7 +922,6 @@ function buildSubClients(sub_clients, excludeMac) {
   return wrap.children.length > 1 ? wrap : null;
 }
 
-// Device hints
 const HINT_META = {
   bridge:     { label: '⇄ Bridge / AP',     cls: 'hint-badge-bridge',     title: 'Multiple devices detected on this port — bridge, AP, or switch' },
   subap:      { label: '⎇ Sub‑AP',          cls: 'hint-badge-subap',      title: 'Sub‑access point detected (MAC‑only client without IP)' },
@@ -932,7 +956,6 @@ function createDesktopClient(c, isLan, clientId, cardCls) {
   row.setAttribute('tabindex', '0');
   row.setAttribute('aria-expanded', 'false');
 
-  // Identity and link details
   const left    = document.createElement('div'); left.className = 'left-stack';
   const hostTop = document.createElement('div'); hostTop.className = 'host-top';
   const isBridge = c.device_hints?.includes('bridge');
@@ -1021,7 +1044,6 @@ function createDesktopClient(c, isLan, clientId, cardCls) {
   row.appendChild(left);
   const hn = isBridge ? 'Bridge / AP' : (c.hostname?.trim() || (isLan ? (c.port || 'LAN') : 'N/A'));
 
-  // Live rates and session stats
   const ratesWrap = document.createElement('div'); ratesWrap.className = 'rates-wrapper';
   const ratesDiv  = document.createElement('div'); ratesDiv.className  = 'rates';
   const nowTs     = Date.now();
@@ -1052,14 +1074,12 @@ function createDesktopClient(c, isLan, clientId, cardCls) {
   ratesWrap.appendChild(ratesDiv); ratesWrap.appendChild(statsRow);
   row.appendChild(ratesWrap);
 
-  // Traffic history
   const graphWrap = document.createElement('div'); graphWrap.className = 'graph';
   graphWrap.setAttribute('role', 'img'); graphWrap.setAttribute('aria-label', `${hn} traffic graph`);
   const canvas = document.createElement('canvas'); canvas.className = 'graph-canvas';
   graphWrap.appendChild(canvas);
   row.appendChild(graphWrap);
 
-  // Totals and bridge devices, shown when expanded
   const totals      = document.createElement('div'); totals.className = 'pc-totals';
   const totalsInner = document.createElement('div'); totalsInner.className = 'inner';
   const totalsRow   = document.createElement('div'); totalsRow.dataset.role = 'totals-row';
@@ -1078,7 +1098,7 @@ function createDesktopClient(c, isLan, clientId, cardCls) {
 
   row.appendChild(totals); wrapper.appendChild(row);
 
-  // Repaint text after hover transforms to avoid lingering blur.
+  // Force a repaint to clear blurry text after hover.
   (function fixBlurryText() {
     const originalTransform = row.style.transform;
     
@@ -1100,7 +1120,6 @@ function createDesktopClient(c, isLan, clientId, cardCls) {
       });
     });
     
-    // Touch interactions need the same repaint workaround.
     row.addEventListener('touchstart', function handleTouchStart() {
       row.style.webkitFontSmoothing = 'subpixel-antialiased';
       row.style.mozOsxFontSmoothing = 'auto';
@@ -1116,13 +1135,11 @@ function createDesktopClient(c, isLan, clientId, cardCls) {
     });
   })();
 
-  // Graph lifecycle
   const renderer = createGraphRenderer({ graphEl: graphWrap, canvas, thresholdBytes: isLan ? 3072 : 1024 });
   renderer.start();
   wrapper._renderer = renderer;
   allRenderers.add(renderer);
 
-  // Card expansion
   function setOpen(open) {
     if (open) {
       const totalsH = totalsInner.scrollHeight;
@@ -1174,7 +1191,6 @@ function createDesktopClient(c, isLan, clientId, cardCls) {
   return wrapper;
 }
 
-// Refresh desktop cards in place.
 function updateDesktopCard(wrapper, c, isLan, id, isDuplicate) {
   const hostnameEl = wrapper.querySelector('.hostname');
   if (hostnameEl) {
@@ -1216,13 +1232,11 @@ function updateDesktopCard(wrapper, c, isLan, id, isDuplicate) {
       hostTopEl.prepend(nb);
     }
   }
-  // Bridge status is part of the card ID. Update its identity and devices
-  // in place; non-bridge totals are handled below.
+  // The card ID already encodes bridge status, so update this card in place.
   const totalsInnerEl = wrapper.querySelector('.pc-totals .inner');
   if (totalsInnerEl && c.device_hints?.includes('bridge')) {
     const rxT = c.rx_str || formatBytesShort(c.raw_rx || c.rx_bytes || c.rx || 0);
     const txT = c.tx_str || formatBytesShort(c.raw_tx || c.tx_bytes || c.tx || 0);
-    // Replace the totals row instead of appending a second one.
     totalsInnerEl.querySelectorAll('[data-role="totals-row"]').forEach(el => el.remove());
     const totalsDiv = document.createElement('div');
     totalsDiv.dataset.role = 'totals-row';
@@ -1305,7 +1319,7 @@ function updateDesktopCard(wrapper, c, isLan, id, isDuplicate) {
   if (graphEl && hostnameEl) graphEl.setAttribute('aria-label', `${hostnameEl.textContent} traffic graph`);
 }
 
-// Reconcile desktop band cards without rebuilding their graphs.
+// Reuse desktop cards to keep their graph history.
 function renderDesktopBand(containerEl, clients, isLan, isDuplicate, cardCls) {
   containerEl.querySelector('.empty')?.remove();
 
@@ -1351,7 +1365,7 @@ function renderDesktopBand(containerEl, clients, isLan, isDuplicate, cardCls) {
       try { updateDesktopCard(node, c, isLan, id, isDuplicate); } catch (e) { console.error(e); }
     }
     const desired = containerEl.children[idx];
-    // Moving a correctly placed card would restart its CSS transitions.
+    // Moving an already placed card restarts its CSS transitions.
     if (node !== desired) containerEl.insertBefore(node, desired || null);
   });
 
@@ -1582,10 +1596,9 @@ function createMobileCard(c, isLan, idx, cardCls) {
     ? { host: card._bridgeHost, mac: null, rxNum, txNum, rxStat: rxStatEl, txStat: txStatEl, totals, totalsInner, wifiIcon, sigText, graphWrap }
     : { host: card.querySelector('.host-name-mobile'), mac: card.querySelector('.host-mac-mobile'), rxNum, txNum, rxStat: rxStatEl, txStat: txStatEl, totals, totalsInner, wifiIcon, sigText, graphWrap };
 
-  // Apply the same post-hover repaint workaround to mobile cards.
+  // Same text repaint workaround as desktop.
   (function fixMobileBlurryText() {
     card.addEventListener('mouseleave', function handleMouseLeave() {
-      // Reset the compositing hint before repainting the resting card.
       const originalWillChange = card.style.willChange;
       card.style.willChange = 'opacity';
       
@@ -1599,7 +1612,6 @@ function createMobileCard(c, isLan, idx, cardCls) {
       });
     });
     
-    // Temporarily adjust smoothing while the card is touched.
     card.addEventListener('touchstart', function handleTouchStart() {
       card.style.webkitFontSmoothing = 'subpixel-antialiased';
       card.style.mozOsxFontSmoothing = 'auto';
@@ -1617,7 +1629,7 @@ function createMobileCard(c, isLan, idx, cardCls) {
   return card;
 }
 
-// Reconcile mobile cards while keeping their graph history.
+// Reuse mobile cards to keep their graph history.
 function renderMobileList(containerEl, clients, isLan, isDuplicate, cardCls) {
   containerEl.querySelector('.empty')?.remove();
 
@@ -1673,7 +1685,6 @@ function renderMobileList(containerEl, clients, isLan, isDuplicate, cardCls) {
           }
           const mTotalsInner = card.querySelector('.totals-inner');
           if (mTotalsInner) {
-            // Replace totals before rebuilding the device list.
             mTotalsInner.querySelectorAll('[data-role="totals-row"]').forEach(el => el.remove());
             const totalsRow = document.createElement('div');
             totalsRow.dataset.role = 'totals-row';
@@ -1764,8 +1775,7 @@ function renderMobileList(containerEl, clients, isLan, isDuplicate, cardCls) {
 
         if (p.totals.classList.contains('open')) p.totals.style.height = 'auto';
       }
-      // Leave correctly placed cards alone; moving them would restart
-      // hover transitions on every poll.
+      // Moving a card restarts its hover transition.
       if (card !== cursor && card.nextSibling !== cursor) containerEl.insertBefore(card, cursor || null);
     }
     cursor = card.nextSibling;
@@ -1777,7 +1787,6 @@ function renderMobileList(containerEl, clients, isLan, isDuplicate, cardCls) {
   }
 }
 
-// Band titles
 function buildBandTitle(key, isLan) {
   if (isLan) return `<span class="band-title-wrap"><span class="lan-title-badge">LAN Ports</span></span>`;
   if (key === '__iface__') return `<span class="band-title-wrap"><span class="iface-title-badge">Interface Rates</span></span>`;
@@ -1809,7 +1818,6 @@ function buildBandTitle(key, isLan) {
   </span>`;
 }
 
-// Empty panels and totals
 function makeEmpty(isLan) {
   const el    = document.createElement('div');
   el.className = 'empty';
@@ -1852,8 +1860,8 @@ function moveEmptyPanelsToBottom() {
       if (el !== cur) containerEl.insertBefore(el, cur || null);
     });
   }
-  reorder(qs('mobile_grid'), window._cm_panel_order);
-  reorder(qs('pc_bands'),    window._cm_band_order);
+  reorder(qs('mobile_grid'), panelOrder);
+  reorder(qs('pc_bands'),    bandOrder);
 }
 
 // Band and panel rendering
@@ -1903,7 +1911,7 @@ function efficientRender(key, clients, isLan, totals, isDuplicate) {
           <div class="total-text" id="${footId}">Total Rx/Tx: — / —</div>
         </div>`;
       qs('mobile_grid').appendChild(section);
-      (window._cm_panel_order = window._cm_panel_order || []).push(panelId);
+      panelOrder.push(panelId);
     }
   } else {
     if (!qs(pcBandId)) {
@@ -1919,7 +1927,7 @@ function efficientRender(key, clients, isLan, totals, isDuplicate) {
           <div class="total-text" id="${pcTotId}">Total Rx/Tx: — / —</div>
         </div>`;
       qs('pc_bands').appendChild(band);
-      (window._cm_band_order = window._cm_band_order || []).push(pcBandId);
+      bandOrder.push(pcBandId);
     }
   }
 
@@ -1937,7 +1945,7 @@ function efficientRender(key, clients, isLan, totals, isDuplicate) {
 
 // Interface rate cards
 function fmtIfaceRate(bps) {
-  if (window._cm_unit === 'Mbps') {
+  if (unit === 'Mbps') {
     const mbps = bps * 8 / 1e6;
     return mbps >= 1 ? mbps.toFixed(2) + ' Mbps' : (bps * 8 / 1000).toFixed(1) + ' Kbps';
   }
@@ -1947,7 +1955,6 @@ function fmtIfaceRate(bps) {
 }
 
 function formatIfaceLabel(label) {
-  // Style the trailing parenthesized suffix, except for smart totals.
   const match = label.match(/^(.+?)\s*(\([^)]+\))$/);
   if (match) {
     const [_, namePart, parenPart] = match;
@@ -2026,7 +2033,7 @@ function wireIfaceMiniOnce(suffix, retryCount = 0) {
   const panel   = document.getElementById('ifacePanel_'   + suffix);
   if (!mini || !trigger || !panel) {
     _ifaceWired[suffix] = false;
-    // Retry briefly if the card hasn't been attached yet.
+    // The card may not be in the DOM yet.
     if (retryCount < 5) {
       _ifaceRetryCount[suffix] = (retryCount || 0) + 1;
       setTimeout(() => wireIfaceMiniOnce(suffix, retryCount + 1), 100);
@@ -2069,7 +2076,6 @@ function wireIfaceMiniOnce(suffix, retryCount = 0) {
         : 200;
       panel.style.maxHeight = Math.max(available, 48) + 'px';
     } else {
-      // Return focus to the trigger when the list closes.
       if (panel.contains(document.activeElement)) {
         trigger.focus();
       }
@@ -2085,10 +2091,10 @@ function wireIfaceMiniOnce(suffix, retryCount = 0) {
     closePanel();
   });
 
-  document.addEventListener('click', e => {
+  listen(document, 'click', e => {
     if (!mini.contains(e.target) && !panel.contains(e.target)) closePanel();
   });
-  document.addEventListener('keydown', e => {
+  listen(document, 'keydown', e => {
     if (e.key === 'Escape' && mini.classList.contains('open')) closePanel();
   });
 }
@@ -2113,14 +2119,13 @@ function pushIfaceSample(iface, suffix) {
   const txStat = document.getElementById('iface_txstat_' + suffix);
   const totRow = document.getElementById('iface_tot_'    + suffix);
 
-  // One bogus sample would stick in Max and flatten the graph for this session.
+  // A bad sample can skew the graph scale and the session max.
   const rxRate = (iface.rx_rate >= 0 && iface.rx_rate <= MAX_PLAUSIBLE_RATE) ? iface.rx_rate : 0;
   const txRate = (iface.tx_rate >= 0 && iface.tx_rate <= MAX_PLAUSIBLE_RATE) ? iface.tx_rate : 0;
 
   if (rxNum)  rxNum.textContent  = fmtIfaceRate(rxRate);
   if (txNum)  txNum.textContent  = fmtIfaceRate(txRate);
 
-  // Recover the shared renderer reference from the card if it was lost.
   let renderer = window['_ifaceRenderer_' + suffix];
   if (!renderer) {
     renderer = qs('iface_wrapper_' + suffix)?._renderer
@@ -2409,7 +2414,6 @@ function renderIfaceCard(ifaces, isDuplicate) {
   if (!ifaces || !ifaces.length) return;
   ifaceRatesData = ifaces;
 
-  // Pick again if the selected interface disappeared, rather than showing stale data.
   if (!selectedIface || !ifaces.some(i => i.name === selectedIface)) {
     const pick = pickDefaultIface(ifaces);
     if (pick) selectedIface = pick.name;
@@ -2468,14 +2472,13 @@ function renderIfaceCard(ifaces, isDuplicate) {
 
 // Snapshot rendering and polling
 
-// Stop renderers before removing their cards, or observers and rAFs can leak.
+// Stop renderers first so observers and animation frames don't leak.
 function cleanupBandCards(bandEl) {
   bandEl.querySelectorAll('.client-wrapper, .client').forEach(node => {
     try { node._cleanup?.(); } catch { }
   });
 }
 
-// Remove vanished bands; the interface card has its own container.
 function pruneStaleBands(activeKeys) {
   const prune = (containerId, orderKey) => {
     const container = qs(containerId);
@@ -2503,8 +2506,6 @@ function bridgeClientsWithPort(bp) {
       : { ...c, is_bridge_client: true });
 }
 
-// Render a snapshot and return whether it was treated as a duplicate.
-// Polling and force refresh both use this path.
 function processData(data, forceFresh = false) {
   if (!data || typeof data !== 'object') data = {};
 
@@ -2520,7 +2521,7 @@ function processData(data, forceFresh = false) {
   // Some older responses wrap the flat payload in _legacy.
   const legacyData = data._legacy || data;
 
-  // Ignore cached, older and invalid timestamps when computing rate deltas.
+  // Polling only computes rate deltas when the timestamp advances.
   let isDuplicate = true;
   if (data._ts != null) {
     const ts = Number(data._ts);
@@ -2534,13 +2535,11 @@ function processData(data, forceFresh = false) {
     isDuplicate = false;
   }
 
-  // Only bands present in this snapshot survive pruning.
   const activeBandKeys = new Set();
 
   if (isNewStructure) {
     const { groups } = data;
 
-    // Wi-Fi client bands
     if (groups.wireless && groups.wireless.access_points) {
       for (const ap of groups.wireless.access_points) {
         if (ap.key && ap.clients && ap.totals) {
@@ -2550,11 +2549,9 @@ function processData(data, forceFresh = false) {
       }
     }
 
-    // Physical LAN ports
     activeBandKeys.add('LAN ports');
     efficientRender('LAN ports', groups.lan?.ports || [], true, data.totals?.lan || {}, isDuplicate);
 
-    // Gather interface rates into the selector card.
     const allInterfaces = [];
     if (groups.wan?.interfaces)      allInterfaces.push(...groups.wan.interfaces);
     if (groups.lan?.interfaces)      allInterfaces.push(...groups.lan.interfaces);
@@ -2565,7 +2562,6 @@ function processData(data, forceFresh = false) {
       renderIfaceCard(allInterfaces, isDuplicate);
     }
 
-    // Clients behind bridges and APs
     if (groups.bridge?.clients) {
       for (const bp of groups.bridge.clients) {
         if (bp.key && bp.totals) {
@@ -2575,7 +2571,6 @@ function processData(data, forceFresh = false) {
       }
     }
   } else {
-    // Flat payloads still use the same renderers.
     for (const [key, val] of Object.entries(legacyData)) {
       const lk = key.toLowerCase();
       if (lk === 'lan' || lk === 'lan_totals' || lk === '_runtime_s' || lk === '_ts' || lk === 'bridge_clients') continue;
@@ -2602,7 +2597,7 @@ function processData(data, forceFresh = false) {
 
   pruneStaleBands(activeBandKeys);
 
-  // Forget old baselines so long-lived tabs don't retain every client ever seen.
+  // Drop old baselines so tabs don't accumulate departed clients.
   const nowSweep = Date.now();
   for (const k in prevSnapshot) {
     if (nowSweep - (prevSnapshot[k].ts || 0) > 600000) delete prevSnapshot[k];
@@ -2611,209 +2606,201 @@ function processData(data, forceFresh = false) {
   return isDuplicate;
 }
 
-// Share one pending RPC across polling and force refresh.
+// Polling shares the refresh waiter's read, not its deadline.
+let hasFrame = false, refresh = null;
 function requestData() {
   if (dataRequestInFlight) return dataRequestInFlight;
-
-  const request = ubusCall("client_monitor", "get_data",
-    { client: CM_CLIENT_ID, interval: window._cm_interval_sec || 2 });
-  dataRequestInFlight = request;
-  request.then(
-    () => { if (dataRequestInFlight === request) dataRequestInFlight = null; },
-    () => { if (dataRequestInFlight === request) dataRequestInFlight = null; }
-  );
-  return request;
+  const pending = getData(CM_CLIENT_ID, displayInterval);
+  dataRequestInFlight = pending;
+  const settled = () => { if (dataRequestInFlight === pending) dataRequestInFlight = null; };
+  pending.then(settled, settled);
+  return pending;
 }
 
-async function fetchDataOnce() {
-  let data;
-  try {
-    data = await requestData();
-  } catch (error) {
-    console.warn('client_monitor: get_data failed:', error);
-    // Leave the last good cards visible on transient errors.
-    // Only show the placeholder before any bands have been rendered.
-    const el = qs('pc_bands');
-    if (el && !el.querySelector('.band')) {
-      Object.assign(el.style, { color: 'var(--muted)', fontSize: '13px', padding: '6px' });
-      el.textContent = 'Data unavailable';
-      el.dataset.errPlaceholder = '1';
-    }
-    const lastEl = qs('last');
-    if (lastEl) lastEl.textContent = 'Last_Poll: error';
-    hideLoading();
-    return;
-  }
+function stopRetry() {
+  clearTimeout(collectingRetryTimer);
+  collectingRetryTimer = null;
+}
 
-  // The daemon is warming up; retry without clearing the existing view.
-  if (data && data.error === "collecting") {
-    if (collectingRetryPending) return;
-    collectingRetryCount++;
-    if (collectingRetryCount > COLLECTING_MAX_RETRIES) {
-      collectingRetryCount = 0;
-      const lastEl = qs('last');
-      if (lastEl) lastEl.textContent = 'Last_Poll: daemon not responding';
-      hideLoading();
-      return;
-    }
-    collectingRetryPending = true;
-    const delay = data.retry_ms || 500;
-    setTimeout(() => {
-      collectingRetryPending = false;
-      fetchData().catch(() => {});
-    }, delay);
-    return;
-  }
+function status(text) { qs('last').textContent = 'Last Poll: ' + text; }
 
-  // Reset the retry budget once the daemon is no longer collecting.
+function unavailable(text) {
+  status(text);
+  const el = qs(isMobile() ? 'mobile_grid' : 'pc_bands');
+  if (el && !hasFrame) {
+    el.textContent = text;
+    el.dataset.errPlaceholder = '1';
+  }
+  hideLoading();
+}
+
+function renderFrame(data, forced = false) {
+  stopRetry();
   collectingRetryCount = 0;
-
-  // Replace the initial error placeholder now that data is available.
-  const pb = qs('pc_bands');
-  if (pb?.dataset.errPlaceholder) {
-    pb.textContent = '';
-    pb.removeAttribute('style');
-    delete pb.dataset.errPlaceholder;
+  for (const id of ['pc_bands', 'mobile_grid']) {
+    const el = qs(id);
+    if (!el?.dataset.errPlaceholder) continue;
+    el.textContent = '';
+    delete el.dataset.errPlaceholder;
   }
-
-  const isDuplicate = processData(data, false);
-
-  if (!isDuplicate) {
-    const lastEl = qs('last');
-    if (lastEl) lastEl.textContent = 'Last_Poll: ' + new Date().toLocaleTimeString();
-  }
-
+  const duplicate = processData(data, forced);
+  hasFrame = true;
+  if (!duplicate || forced) status(new Date().toLocaleTimeString() + (forced ? ' (forced)' : ''));
   moveEmptyPanelsToBottom();
   hideLoading();
 }
 
-function fetchData() {
-  if (fetchInFlight) return fetchInFlight;
-  const request = fetchDataOnce();
-  fetchInFlight = request;
-  request.then(
-    () => { if (fetchInFlight === request) fetchInFlight = null; },
-    () => { if (fetchInFlight === request) fetchInFlight = null; }
-  );
-  return request;
+async function fetchDataOnce() {
+  let data;
+  try { data = await requestData(); }
+  catch (error) {
+    if (alive() && !refresh) unavailable(denied(error) ? 'Access denied' : 'Data unavailable');
+    return;
+  }
+  if (!alive() || refresh) return;
+  if (data?.error === 'collecting' || data?.error === 'busy') {
+    if (collectingRetryTimer != null || document.hidden) return;
+    if (++collectingRetryCount > COLLECTING_MAX_RETRIES) { unavailable('Collector not responding'); return; }
+    status('Collecting…');
+    collectingRetryTimer = setTimeout(() => {
+      collectingRetryTimer = null;
+      if (!document.hidden && !refresh) fetchData();
+    }, 500);
+    return;
+  }
+  stopRetry();
+  collectingRetryCount = 0;
+  if (data?.error === 'inactive') unavailable('Client Monitor is stopped');
+  else if (!isFrame(data)) unavailable('Data unavailable');
+  else renderFrame(data);
 }
 
-// Loading and dropdown controls
+function fetchData() {
+  if (!alive() || document.hidden) return Promise.resolve();
+  if (fetchInFlight) return fetchInFlight;
+  const pending = fetchDataOnce().catch(error => {
+    if (alive() && !refresh) unavailable('Unable to render data');
+    console.error('Client Monitor render failed', error);
+  });
+  fetchInFlight = pending;
+  pending.then(() => { if (fetchInFlight === pending) fetchInFlight = null; });
+  return pending;
+}
+
+// LuCI retains this exact callback and waits on the read/render Promise.
+const pollTick = () => fetchData();
+
+// Loading overlay
 function showLoading() { qs('loading-overlay')?.classList.remove('hidden'); }
 function hideLoading() { qs('loading-overlay')?.classList.add('hidden');    }
 
-function initDropdown(miniId, triggerId, panelId, onSelect) {
-  const mini    = qs(miniId);
-  const trigger = qs(triggerId);
-  const panel   = qs(panelId);
-  if (!mini || !trigger || !panel) return;
+function bindSettingChoices(id, storageKey, fallback, apply) {
+  const choices = Array.from(qs(id)?.querySelectorAll('button[value]') || []);
+  function select(value) {
+    for (const button of choices) button.setAttribute('aria-pressed', String(button.value === value));
+    saveSetting(storageKey, value);
+    apply(value);
+  }
+  for (const button of choices) {
+    listen(button, 'click', () => {
+      if (button.getAttribute('aria-pressed') !== 'true') select(button.value);
+    });
+  }
+  // The rendered choices also validate preferences saved by older versions.
+  const saved = getSetting(storageKey);
+  select(choices.some(button => button.value === saved) ? saved : fallback);
+}
 
-  trigger.addEventListener('click', e => {
-    e.stopPropagation();
-    const open = mini.classList.toggle('open');
+// Settings and release checks are independent of client-data polling.
+function initSettings() {
+  const trigger = qs('settings_btn'), panel = qs('settings_panel'), check = qs('update_check_btn');
+  if (!trigger || !panel || !check) return;
+  const current = qs('update_current_ver'), latest = qs('update_latest_ver');
+  const state = qs('update_status_text'), release = qs('update_release_btn');
+  const upgrade = qs('update_upgrade_btn'), note = qs('update_upgrade_note');
+  const label = 'Client Monitor settings';
+  let checking = false;
+
+  function setOpen(open) {
+    panel.hidden = !open;
     trigger.setAttribute('aria-expanded', String(open));
-    panel.setAttribute('aria-hidden', String(!open));
     trigger.classList.toggle('glow', open);
-    // Return focus to the trigger when the list closes.
-    if (!open && panel.contains(document.activeElement)) {
-      trigger.focus();
-    }
+  }
+  setOpen(false);
+  listen(trigger, 'click', () => setOpen(panel.hidden));
+  listen(document, 'click', e => {
+    if (!panel.hidden && !trigger.contains(e.target) && !panel.contains(e.target)) setOpen(false);
+  }, { capture: true });
+  listen(document, 'keydown', e => {
+    if (e.key !== 'Escape' || panel.hidden) return;
+    setOpen(false);
+    trigger.focus();
   });
 
-  const opts = Array.from(panel.querySelectorAll('.opt'));
-  opts.forEach((btn, i) => {
-    btn.setAttribute('tabindex', '0');
-    btn.addEventListener('keydown', e => {
-      if (e.key === 'ArrowDown') { e.preventDefault(); opts[(i + 1) % opts.length].focus(); }
-      if (e.key === 'ArrowUp')   { e.preventDefault(); opts[(i - 1 + opts.length) % opts.length].focus(); }
-    });
-    btn.addEventListener('click', e => {
-      e.stopPropagation();
-      onSelect(btn);
-      mini.classList.remove('open');
-      panel.classList.remove('open');
-      trigger.setAttribute('aria-expanded', 'false');
-      // Keep focus out of the hidden list.
-      if (panel.contains(document.activeElement)) {
-        trigger.focus();
-      }
-      panel.setAttribute('aria-hidden', 'true');
-      trigger.classList.remove('glow');
-    });
-  });
+  function render(status, message, url) {
+    checking = status === 'checking';
+    const available = status === 'update-available';
+    state.dataset.state = status;
+    state.textContent = message;
+    check.setAttribute('aria-disabled', String(checking));
+    trigger.classList.toggle('has-warning', available);
+    trigger.setAttribute('aria-label', available ? label + ' — update available' : label);
+    if (available && url) release.href = url;
+    else release.removeAttribute('href');
+    release.hidden = !available || !url;
+    upgrade.hidden = note.hidden = !available;
+  }
 
-  document.addEventListener('click', e => {
-    if (!mini.contains(e.target) && !panel.contains(e.target)) {
-      mini.classList.remove('open');
-      panel.classList.remove('open');
-      trigger.setAttribute('aria-expanded', 'false');
-      // Keep focus out of the hidden list.
-      if (panel.contains(document.activeElement)) {
-        trigger.focus();
+  async function requestVersion(force, deadline) {
+    try {
+      const data = await updateCheck(force);
+      if (!alive()) return;
+      current.textContent = data?.current_version || '–';
+      if (data?.error === 'checking') {
+        if (performance.now() < deadline) setTimeout(() => requestVersion(false, deadline), 2000);
+        else render('error', 'Check timed out — click to retry');
+        return;
       }
-      panel.setAttribute('aria-hidden', 'true');
-      trigger.classList.remove('glow');
+      latest.textContent = data?.latest_version || '–';
+      if (data?.error || typeof data?.has_update !== 'boolean' || !data.latest_version)
+        render('error', data?.error || 'Update check unavailable');
+      else if (data.has_update)
+        render('update-available', 'Update available: ' + data.latest_version, data.release_url);
+      else
+        render('up-to-date', 'Up to date');
+    } catch (error) {
+      if (alive()) render('error', denied(error) ? 'Update check access denied' : 'Update check unavailable');
     }
-  });
+  }
 
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') {
-      mini.classList.remove('open');
-      panel.classList.remove('open');
-      trigger.setAttribute('aria-expanded', 'false');
-      // Keep focus out of the hidden list.
-      if (panel.contains(document.activeElement)) {
-        trigger.focus();
-      }
-      panel.setAttribute('aria-hidden', 'true');
-      trigger.classList.remove('glow');
-    }
-  });
+  function startCheck(force) {
+    if (checking) return;
+    latest.textContent = '–';
+    render('checking', 'Checking…');
+    requestVersion(force, performance.now() + 20000);
+  }
+  listen(check, 'click', () => startCheck(true));
+  startCheck(false);
 }
 
 // Poll interval and refresh controls
 let toastTimer = null;
-function showToast() {
-  const t = qs('poll-warn-toast');
-  if (!t) return;
-  clearTimeout(toastTimer);
-  t.classList.add('show');
-  toastTimer = setTimeout(() => t.classList.remove('show'), 3000);
-}
-
-function setAuto(sec) {
-  if (window._cm_timer) clearInterval(window._cm_timer);
-  window._cm_timer = null;
-
+function setPollInterval(sec) {
+  poll.remove(pollTick);
   prevSnapshot = {};
-  lastSeenTs   = null;
+  lastSeenTs = null;
+  displayInterval = sec > 0 ? sec : DEFAULT_POLL_INTERVAL;
+  if (sec > 0) poll.add(pollTick, sec);
 
-  // Hidden tabs don't need polls. visibilitychange fetches when the tab returns.
-  if (sec > 0) window._cm_timer = setInterval(() => {
-    if (!document.hidden) fetchData().catch(() => {});
-  }, sec * 1000);
-  window._cm_interval_sec = sec > 0 ? sec : 2;
-
-  const labelEl = qs('autoLabel');
-  if (labelEl) labelEl.textContent = sec === 0 ? 'Off' : sec + 's';
-
-  const warnEl = qs('triggerWarn');
-  if (warnEl) warnEl.style.display = sec === 1 ? 'inline' : 'none';
-
-  saveSetting(LS_INTERVAL_KEY, String(sec));
-
-  qs('autoPanel')?.querySelectorAll('.opt').forEach(btn => {
-    const active = (parseInt(btn.dataset.val, 10) || 0) === sec;
-    btn.classList.toggle('selected', active);
-    btn.setAttribute('aria-selected', String(active));
-  });
+  const fast = sec === 1, warning = qs('settings_poll_warning');
+  if (warning) warning.hidden = !fast;
+  clearTimeout(toastTimer);
+  warningToast?.classList.toggle('show', fast);
+  if (fast && warningToast) toastTimer = setTimeout(() => warningToast.classList.remove('show'), 3000);
 
   allRenderers.forEach(r => { try { r.reconfigure(); } catch { } });
-  if (sec === 1) showToast();
-  if (NetworkMonitor.stopCountdown) NetworkMonitor.stopCountdown();
+  if (!refresh) NetworkMonitor.stopCountdown?.();
 }
-
-initDropdown('autoMini', 'autoTrigger', 'autoPanel', btn => setAuto(parseInt(btn.dataset.val, 10) || 0));
 
 // Manual refresh
 (function() {
@@ -2826,7 +2813,7 @@ initDropdown('autoMini', 'autoTrigger', 'autoPanel', btn => setAuto(parseInt(btn
 
   function startCooldown() {
     clearTimeout(cooldownTimer);
-    const sec = window._cm_interval_sec || 2;
+    const sec = displayInterval || 2;
     if (sec <= 0) return;
     btn.disabled = true;
     btn.style.opacity = '0.4';
@@ -2857,7 +2844,7 @@ initDropdown('autoMini', 'autoTrigger', 'autoPanel', btn => setAuto(parseInt(btn
     };
     spinAnimationId = requestAnimationFrame(spin);
     
-    // Don't leave the spinner running if the request hangs.
+    // Stop the spinner even if the RPC hangs.
     spinTimeoutId = setTimeout(() => {
       if (spinAnimationId) {
         cancelAnimationFrame(spinAnimationId);
@@ -2880,99 +2867,79 @@ initDropdown('autoMini', 'autoTrigger', 'autoPanel', btn => setAuto(parseInt(btn
     if (icon) icon.style.transform = '';
   }
 
-  let isRefreshing = false;
-  btn.addEventListener('click', async () => {
-    if (isRefreshing) return;
-    isRefreshing = true;
-    stopCooldown();
-    startSpinner();
-    try {
-      const refreshResponse = await ubusCall("client_monitor", "force_refresh", {});
-      const requestedRefreshId = Number(refreshResponse?.refresh_id);
-      if (!Number.isFinite(requestedRefreshId)) throw new Error('Invalid refresh generation');
+  function current(op) { return alive() && refresh === op; }
 
-      // Keep the current view until our refresh ID, or a newer one, is published.
-      // Multiple viewers may have requested a refresh while we were waiting.
-      let data = null;
-      const deadline = Date.now() + 15000;
-      while (Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 250));
-        data = await requestData();
-        const refreshId = Number(data?._refresh_id);
-        if (!data?.error && Number.isFinite(refreshId) && refreshId >= requestedRefreshId) break;
-        data = null;
+  function settle(op, message, data) {
+    if (!current(op)) return;
+    clearTimeout(op.deadline);
+    clearTimeout(op.retry);
+    refresh = null;
+    stopSpinner();
+    startCooldown();
+    if (!data) { unavailable(message); return; }
+    lastSeenTs = null;
+    prevSnapshot = {};
+    ifaceRatesData = [];
+    Object.keys(macIpToggle).forEach(key => delete macIpToggle[key]);
+    allRenderers.forEach(r => { try { r.reset(); } catch { } });
+    renderFrame(data, true);
+  }
+
+  function checkGeneration(op, accepted) {
+    if (!current(op)) return;
+    op.retry = setTimeout(async () => {
+      let data;
+      try { data = await requestData(); }
+      catch (error) {
+        if (denied(error)) { settle(op, 'Access denied'); return; }
       }
+      if (!current(op)) return;
+      if (data?.error === 'inactive') { settle(op, 'Client Monitor is stopped'); return; }
+      const id = typeof data?._refresh_id === 'string' && /^[1-9]\d*$/.test(data._refresh_id)
+        ? Number(data._refresh_id) : null;
+      // A frame for a newer refresh can satisfy this one.
+      if (Number.isSafeInteger(id) && id >= accepted && isFrame(data)) {
+        try { settle(op, null, data); } catch (error) {
+          unavailable('Unable to render refreshed data');
+          console.error('Client Monitor render failed', error);
+        }
+      } else checkGeneration(op, accepted);
+    }, 250);
+  }
 
-      if (!data || typeof data !== 'object') throw new Error('Timed out waiting for refreshed data');
-
-      lastSeenTs = null;
-      prevSnapshot = {};
-      ifaceRatesData = [];
-      selectedIface = null;
-      Object.keys(macIpToggle).forEach(key => delete macIpToggle[key]);
-      allRenderers.forEach(r => { try { r.reset(); } catch { } });
-      try { localStorage.removeItem(LS_IFACE_KEY); } catch { }
-      window._cm_panel_order = [];
-      window._cm_band_order = [];
-
-      // Render the completed refresh through the normal snapshot path.
-      processData(data, true);
-      const lastEl = qs('last');
-      if (lastEl) lastEl.textContent = 'Last_Poll: ' + new Date().toLocaleTimeString() + ' (forced)';
-      moveEmptyPanelsToBottom();
-    } catch (e) { console.error('Force refresh failed', e); }
-    finally {
-      stopSpinner();
-      isRefreshing = false;
-      startCooldown();
+  listen(btn, 'click', async () => {
+    if (refresh || !alive()) return;
+    stopRetry();
+    const op = refresh = {};
+    btn.disabled = true;
+    startSpinner();
+    op.deadline = setTimeout(() => settle(op, 'Refresh timed out (not retried)'), 15000);
+    try {
+      const reply = await forceRefresh();
+      if (!current(op)) return;
+      if (reply?.ok === true && Number.isSafeInteger(reply.refresh_id) && reply.refresh_id > 0)
+        checkGeneration(op, reply.refresh_id);
+      else if (reply?.error === 'inactive') settle(op, 'Client Monitor is stopped');
+      else if (reply?.error === 'busy') settle(op, 'Collector busy; refresh not accepted');
+      else settle(op, 'Refresh not accepted');
+    } catch (error) {
+      settle(op, denied(error) ? 'Access denied' : 'Refresh reply unavailable (not retried)');
     }
   });
 
   // Let poll-interval changes clear the refresh cooldown.
-  NetworkMonitor.startCountdown = startCooldown;
+  NetworkMonitor.stopSpinner = stopSpinner;
   NetworkMonitor.stopCountdown  = stopCooldown;
 })();
 
-const trigWarn = qs('triggerWarn');
-const btn1s    = qs('autoPanel')?.querySelector('.opt[data-val="1"]');
-[trigWarn, btn1s].forEach(el => {
-  if (!el) return;
-  el.addEventListener('mouseenter', () => { clearTimeout(toastTimer); qs('poll-warn-toast')?.classList.add('show'); });
-  el.addEventListener('mouseleave', () => { toastTimer = setTimeout(() => qs('poll-warn-toast')?.classList.remove('show'), 200); });
-});
-
-const storedInterval = parseInt(getSetting(LS_INTERVAL_KEY), 10);
-setAuto(Number.isFinite(storedInterval) && storedInterval >= 0 ? storedInterval : 2);
-
-// Display units
-const VALID_UNITS = new Set(['Mbps', 'MB/s']);
-
-function setUnit(unit) {
-  if (!VALID_UNITS.has(unit)) {
-    console.warn('Invalid unit:', unit, 'falling back to default (MB/s)');
-    unit = 'MB/s';
-  }
-  
-  window._cm_unit = unit;
-  const lbl = qs('unitLabel');
-  if (lbl) lbl.textContent = unit === 'Mbps' ? 'Mbps' : 'MB/s';
-
-  qs('unitPanel')?.querySelectorAll('.opt').forEach(btn => {
-    const active = btn.dataset.unit === unit;
-    btn.classList.toggle('selected', active);
-    btn.setAttribute('aria-selected', String(active));
-  });
-
-  saveSetting(LS_UNIT_KEY, unit);
-
+bindSettingChoices('settings_poll_options', LS_INTERVAL_KEY, String(DEFAULT_POLL_INTERVAL), value => setPollInterval(Number(value)));
+bindSettingChoices('settings_unit_options', LS_UNIT_KEY, DEFAULT_UNIT, value => {
+  unit = value;
   Object.values(prevSnapshot).forEach(s => { delete s._lastRxStr; delete s._lastTxStr; });
   allRenderers.forEach(r => { try { r.draw(); } catch { } });
-}
+});
 
-initDropdown('unitMini', 'unitTrigger', 'unitPanel', btn => setUnit(btn.dataset.unit));
-setUnit(getSetting(LS_UNIT_KEY) === 'Mbps' ? 'Mbps' : 'MB/s');
-
-// Layout, visibility and display changes
+// Layout changes
 function clearOppositeLayout(mobileMode) {
   const el  = qs(mobileMode ? 'pc_bands'   : 'mobile_grid');
   const cls = mobileMode    ? '.client-wrapper, .band' : '.client, .mobile-panel';
@@ -2997,7 +2964,7 @@ function refreshAll(showOverlay) {
   allRenderers.forEach(r => {
     try { r.reconfigure(); r.draw(); } catch { }
   });
-  // Give the new layout a moment to settle before fetching.
+  // Wait for the layout before fetching again.
   if (showOverlay) {
     setTimeout(() => fetchData().catch(() => {}), 300);
   }
@@ -3005,63 +2972,75 @@ function refreshAll(showOverlay) {
 
 let lastWidth = window.innerWidth, lastMobile = isMobile();
 
-window.addEventListener('orientationchange', () => {
-  refreshAll(true);
-  // Rebuild bands for the new orientation.
-  setTimeout(() => fetchData().catch(() => {}), 300);
-});
+listen(window, 'orientationchange', () => refreshAll(true));
 
 const handleResize = () => {
   const w        = window.innerWidth;
   const mobile   = isMobile();
-  const modeFlip = mobile !== lastMobile;   // desktop/mobile boundary changed
+  const modeFlip = mobile !== lastMobile;
   if (w !== lastWidth) {
     lastWidth  = w;
     lastMobile = mobile;
-    refreshAll(modeFlip);                   // show loading only when the layout changes
+    refreshAll(modeFlip);                   // only show loading when switching layouts
   } else {
     allRenderers.forEach(r => { try { r.draw(); } catch { } });
   }
 };
 
-// Keep resizing responsive without redrawing on every resize event.
-window.addEventListener('resize', throttle(handleResize, 250));
+listen(window, 'resize', throttle(handleResize, 250));
 
-document.addEventListener('visibilitychange', () => {
+listen(document, 'visibilitychange', () => {
   if (document.hidden) {
+    stopRetry();
     allRenderers.forEach(r => { try { r.pause(); } catch { } });
   } else {
     allRenderers.forEach(r => { try { r.resume(); } catch { } });
-    // Fetch now to catch up with the time spent hidden.
     fetchData().catch(() => {});
   }
-});
-
-window.addEventListener('beforeunload', () => {
-  allRenderers.forEach(r => {
-    if (typeof r.stop === 'function') {
-      try {
-        r.stop();
-      } catch (error) {
-        console.error('Renderer cleanup failed:', error);
-      }
-    }
-  });
 });
 
 (function watchDPR() {
   const dpr = window.devicePixelRatio || 1;
   const mq  = window.matchMedia(`(resolution: ${dpr}dppx)`);
   const cb  = () => {
-    mq.removeEventListener('change', cb);
     allRenderers.forEach(r => { try { r.draw(); } catch { } });
     watchDPR();
   };
-  mq.addEventListener('change', cb);
+  listen(mq, 'change', cb, { once: true });
 })();
 
-// Initial snapshot
+// Fetch once even when polling is off.
 showLoading();
-setTimeout(() => { fetchData().catch(console.error); }, 10);
+fetchData();
+initSettings();
 
-})();
+return () => {
+  lifetime.abort();
+  refresh = null;
+  poll.remove(pollTick);
+  NetworkMonitor.stopSpinner?.();
+  NetworkMonitor.stopCountdown?.();
+  for (const renderer of allRenderers) renderer.stop();
+  allRenderers.clear();
+  for (const id of timers) window.clearTimeout(id);
+  for (const id of frames) window.cancelAnimationFrame(id);
+  timers.clear();
+  frames.clear();
+  warningToast?.classList.remove('show');
+  for (const id of ['pc_bands', 'mobile_grid', 'iface_rates_wrap']) qs(id)?.replaceChildren();
+};
+}
+
+return baseclass.extend({
+  start(root) {
+    if (!root?.isConnected || this.mounted?.root === root) return;
+    this.stop();
+    this.mounted = { root, dispose: mount(root) };
+  },
+  stop(root) {
+    if (!this.mounted || (root && root !== this.mounted.root)) return;
+    const { dispose } = this.mounted;
+    this.mounted = null;
+    dispose();
+  }
+});

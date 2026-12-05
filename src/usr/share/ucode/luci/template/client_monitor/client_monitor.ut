@@ -1,28 +1,12 @@
 {% include('header') %}
-<meta charset="utf-8" />
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
-<link rel="stylesheet" href="/luci-static/resources/view/client_monitor/client_monitor.css" />
-<script>
-var CM_SID = "{{ ctx.authsession }}";
-function ubusCall(obj, method, params) {
-  return fetch("/ubus", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      jsonrpc: "2.0", id: 1,
-      method: "call",
-      params: [CM_SID, obj, method, params || {}]
-    })
-  }).then(function(r) { return r.json(); }).then(function(res) {
-    if (res.result && res.result[0] === 0) return res.result[1];
-    var msg = (res.error && res.error.message) || "ubus call failed";
-    var err = new Error(msg);
-    err.transient = (msg === "Object not found" || msg === "Timeout" || msg === "Connection failed" || msg === "Permission denied");
-    throw err;
-  });
-}
-</script>
-
+{%
+  let assets = (http.getenv('DOCUMENT_ROOT') || '/www') + resource + '/view/client_monitor';
+  let fs = require('fs');
+  if (!fs.access(assets + '/client_monitor.js', 'r') || !fs.access(assets + '/client_monitor.css', 'r')):
+%}
+<div class="alert-message notice">Client Monitor is stopped or its assets are not ready.</div>
+{% else %}
+<link rel="stylesheet" href="{{ resource }}/view/client_monitor/client_monitor.css" />
 <div id="crm_root">
   <div class="crm-shell">
     <div class="crm-inner">
@@ -31,45 +15,71 @@ function ubusCall(obj, method, params) {
         <div class="h-left"><h1>Client Monitor</h1></div>
         <div class="header-right">
           <div class="controls-row">
-
-            <!-- Rate unit selector -->
-            <div class="select-mini" id="unitMini" aria-haspopup="listbox">
-              <button class="trigger" id="unitTrigger" aria-expanded="false" aria-controls="unitPanel" type="button">
-                <span id="unitLabel">MB/s</span>
-                <span class="trigger-caret"><svg viewBox="0 0 10 6" width="7" height="7" fill="none"><path d="M1 1l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+            <div class="select-mini crm-settings-control">
+              <button id="settings_btn" class="trigger crm-settings-trigger" type="button"
+                      title="Client Monitor settings" aria-label="Client Monitor settings"
+                      aria-expanded="false" aria-controls="settings_panel">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" aria-hidden="true">
+                  <path d="M3 6h5m4 0h9M3 12h11m4 0h3M3 18h3m4 0h11M8 3v6m10 0v6m-8 0v6"/>
+                </svg>
+                <span class="crm-settings-badge" aria-hidden="true"></span>
               </button>
-              <div class="dd-panel" id="unitPanel" role="listbox" aria-hidden="true" tabindex="-1">
-                <button class="opt selected" data-unit="MB/s"  role="option" type="button" aria-selected="true">MB/s</button>
-                <button class="opt"          data-unit="Mbps"  role="option" type="button" aria-selected="false">Mbps</button>
-              </div>
+              <section id="settings_panel" class="crm-settings-panel" aria-label="Client Monitor settings" hidden>
+                <section class="crm-settings-section" aria-labelledby="settings_unit_title">
+                  <h2 id="settings_unit_title">Unit</h2>
+                  <div id="settings_unit_options" class="crm-settings-options">
+                    <button class="crm-settings-btn" type="button" value="MB/s" aria-pressed="true">MB/s</button>
+                    <button class="crm-settings-btn" type="button" value="Mbps" aria-pressed="false">Mbps</button>
+                  </div>
+                </section>
+                <section class="crm-settings-section" aria-labelledby="settings_poll_title">
+                  <h2 id="settings_poll_title">Polling Rate</h2>
+                  <div id="settings_poll_options" class="crm-settings-options">
+                    <button class="crm-settings-btn crm-fast-poll" type="button" value="1" aria-pressed="false" aria-describedby="settings_poll_warning">1s</button>
+                    <button class="crm-settings-btn" type="button" value="2" aria-pressed="true">2s</button>
+                    <button class="crm-settings-btn" type="button" value="5" aria-pressed="false">5s</button>
+                    <button class="crm-settings-btn" type="button" value="0" aria-pressed="false">Off</button>
+                  </div>
+                  <div id="settings_poll_warning" class="crm-settings-note crm-poll-warning" hidden>1s polling may cause high CPU usage.</div>
+                </section>
+                <section class="crm-settings-section" aria-labelledby="settings_upgrade_title">
+                  <h2 id="settings_upgrade_title">Upgrade</h2>
+                  <dl class="crm-update-versions">
+                    <dt>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>
+                      Current
+                    </dt><dd id="update_current_ver">–</dd>
+                    <dt>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h8l10 10-7 7L3 10z"/><circle cx="7.5" cy="8" r="1"/></svg>
+                      Latest
+                    </dt><dd id="update_latest_ver">–</dd>
+                  </dl>
+                  <div id="update_status_text" class="crm-update-status" role="status"></div>
+                  <div class="crm-update-actions">
+                    <button id="update_check_btn" class="crm-settings-btn" title="Check for updates" type="button">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+                           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M23 4v6h-6m3.49 5a9 9 0 1 1-2.12-9.36L23 10"/>
+                      </svg>
+                      Check
+                    </button>
+                    <a id="update_release_btn" class="crm-settings-btn" target="_blank" rel="noopener noreferrer" hidden>Changelog</a>
+                    <a id="update_upgrade_btn" class="crm-settings-btn" href="https://github.com/OppsError404/luci-app-client-monitor"
+                       target="_blank" rel="noopener noreferrer" aria-describedby="update_upgrade_note"
+                       title="Open GitHub installation instructions" hidden>Upgrade link</a>
+                  </div>
+                  <div id="update_upgrade_note" class="crm-settings-note" hidden>Use the installation command to upgrade</div>
+                </section>
+              </section>
             </div>
 
-            <!-- Automatic poll timing -->
-            <div class="select-mini" id="autoMini" aria-haspopup="listbox">
-              <button class="trigger" id="autoTrigger" aria-expanded="false" aria-controls="autoPanel" type="button">
-                <span class="trigger-warn" id="triggerWarn">⚠</span>
-                <span class="label">Poll</span>
-                <strong id="autoLabel">2s</strong>
-                <span class="trigger-caret"><svg viewBox="0 0 10 6" width="7" height="7" fill="none"><path d="M1 1l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-              </button>
-              <div class="dd-panel" id="autoPanel" role="listbox" aria-hidden="true" tabindex="-1" aria-labelledby="autoTrigger">
-                <button class="opt" data-val="1"  role="option" type="button" style="color:#ef4444;font-weight:600;">1s</button>
-                <button class="opt selected" data-val="2"  role="option" type="button" aria-selected="true">2s</button>
-                <button class="opt" data-val="3"  role="option" type="button">3s</button>
-                <button class="opt" data-val="5"  role="option" type="button">5s</button>
-                <button class="opt" data-val="10" role="option" type="button">10s</button>
-                <button class="opt" data-val="0"  role="option" type="button">Off</button>
-              </div>
-            </div>
-
-            <!-- Request fresh discovery data -->
             <button id="forceRefreshBtn" title="Bypass cache and fetch fresh data" type="button">
               <span class="refresh-icon" style="display:inline-flex;align-items:center;justify-content:center;width:10px;height:10px;"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></span>
               Refresh
             </button>
-
           </div>
-          <div id="last">Last_Poll: never</div>
+          <div id="last">Last Poll: never</div>
         </div>
       </header>
 
@@ -90,5 +100,47 @@ function ubusCall(obj, method, params) {
 
 <div id="poll-warn-toast">⚠ Fast polling may cause intensive CPU usage</div>
 
-<script src="/luci-static/resources/view/client_monitor/client_monitor.js"></script>
+<script>
+(() => {
+  const root = document.getElementById('crm_root');
+  function mount() {
+    const lifetime = new AbortController();
+    const listener = { signal: lifetime.signal };
+    let client, loading = false;
+    const observer = new MutationObserver(() => { if (!root.isConnected) dispose(); });
+
+    function dispose(event) {
+      lifetime.abort();
+      observer.disconnect();
+      client?.stop(root);
+      if (event?.persisted) {
+        window.addEventListener('pageshow', restored => {
+          if (restored.persisted && root.isConnected) mount();
+        }, { once: true });
+      }
+    }
+
+    function boot() {
+      if (lifetime.signal.aborted || loading || !root.isConnected || !L.loaded || document.readyState === 'loading') return;
+      loading = true;
+      L.require('view.client_monitor.client_monitor').then(module => {
+        if (lifetime.signal.aborted || !root.isConnected) return;
+        client = module;
+        client.start(root);
+      }).catch(() => {
+        if (!lifetime.signal.aborted && root.isConnected)
+          root.querySelector('#last').textContent = 'Last Poll: module unavailable';
+      });
+    }
+
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    window.addEventListener('pagehide', dispose, listener);
+    document.addEventListener('DOMContentLoaded', boot, { ...listener, once: true });
+    document.addEventListener('luci-loaded', boot, { ...listener, once: true });
+    boot();
+  }
+  mount();
+})();
+</script>
+{% endif %}
 {% include('footer') %}

@@ -2,7 +2,6 @@
 
 /* Theme variables */
 #crm_root {
-  /* Base colours */
   --accent:      #1f8ef1;
   --success:     #28a745;
   --warning:     #f59e0b;
@@ -16,28 +15,23 @@
   --muted:       #4b5563;
   --line:        #e6e9ee;
 
-  /* Shadow presets */
   --shadow-sm:   0 4px 12px  rgba(var(--clr-deep), 0.06);
   --shadow-md:   0 10px 20px rgba(var(--clr-deep), 0.08);
   --shadow-lg:   0 15px 30px rgba(var(--clr-deep), 0.12);
 
-  /* Corner sizes */
   --radius-sm:   6px;
   --radius-md:   8px;
   --radius-lg:   10px;
 
-  /* Transition defaults */
   --anim-dur:    1000ms;
   --anim-ease:   cubic-bezier(0.2, 0.85, 0.2, 1);
 
-  /* Outline colour */
   --hover-outline: rgba(var(--clr-accent), 0.3);
 
-  /* Receive/transmit colours */
   --rx-color:    #4a8cc8;
   --tx-color:    #3caa3c;
 
-  /* RGB values let each band reuse its colour at different opacities. */
+  /* Store RGB channels for rgba(). */
   --clr-lan:     45, 106, 79;    /* green */
   --clr-24:      180, 140, 60;   /* amber */
   --clr-5:       33, 150, 243;   /* blue */
@@ -45,7 +39,6 @@
   --clr-bridge:  99, 102, 241;   /* indigo */
   --clr-iface:   0, 165, 165;    /* teal */
 
-  /* Shared RGB values for borders, shadows and controls */
   --clr-black:   0, 0, 0;
   --clr-ink:     5, 5, 5;
   --clr-deep:    15, 23, 42;
@@ -76,7 +69,6 @@
   padding: 0 8px;
 }
 
-/* Page header */
 #crm_root header {
   position: relative;
   z-index: 11;
@@ -119,6 +111,7 @@
 }
 
 #crm_root .controls-row {
+  position: relative;
   display: flex;
   gap: 8px;
   align-items: center;
@@ -133,7 +126,6 @@
   color: rgba(31, 142, 241, 0.7);
 }
 
-/* Manual refresh */
 #crm_root #forceRefreshBtn {
   display: inline-flex;
   align-items: center;
@@ -201,9 +193,7 @@
   transition: transform 120ms ease;
 }
 
-#crm_root .select-mini .trigger .label,
-#crm_root .select-mini .trigger #autoLabel,
-#crm_root .select-mini .trigger #unitLabel {
+#crm_root .select-mini .trigger .label {
   font-family: 'JetBrains Mono', monospace, inherit;
   font-size: 11px;
   font-weight: 550;
@@ -215,11 +205,7 @@
   color: var(--text) !important;
 }
 #crm_root .select-mini .trigger:hover .label,
-#crm_root .select-mini .trigger:hover #autoLabel,
-#crm_root .select-mini .trigger:hover #unitLabel,
-#crm_root .select-mini .trigger.glow .label,
-#crm_root .select-mini .trigger.glow #autoLabel,
-#crm_root .select-mini .trigger.glow #unitLabel { color: rgba(var(--clr-deep), 1); }
+#crm_root .select-mini .trigger.glow .label { color: rgba(var(--clr-deep), 1); }
 
 #crm_root .trigger-caret {
   opacity: 0.6;
@@ -240,16 +226,6 @@
 }
 #crm_root .select-mini.open .trigger-caret { transform: rotate(180deg); opacity: 1; }
 
-/* Show the warning only for one-second polling. */
-#crm_root .trigger-warn {
-  display: none;
-  font-size: 11px;
-  color: var(--warning);
-  margin-right: 2px;
-  cursor: default;
-}
-
-/* Dropdown list */
 #crm_root .dd-panel {
   display: none;
   position: absolute;
@@ -263,6 +239,187 @@
   z-index: 1000;
 }
 #crm_root .select-mini.open .dd-panel { display: block; }
+
+/* Settings popover */
+/* Anchor to the full controls row so a narrow screen can fit the menu. */
+#crm_root .controls-row > .crm-settings-control { position: static; }
+#crm_root .crm-settings-trigger {
+  position: relative;
+  color: var(--text);
+}
+#crm_root .crm-settings-badge {
+  display: none;
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warning);
+  box-shadow: 0 0 3px var(--warning);
+}
+#crm_root .has-warning .crm-settings-badge { display: block; }
+#crm_root .crm-settings-panel {
+  --settings-ink: var(--clr-black);
+  --settings-accent-text: #075b9f;
+  --settings-fast-poll-text: #b42335;
+  --settings-caption: rgba(0, 0, 0, 0.58);
+  --settings-divider: rgba(0, 0, 0, 0.07);
+  --settings-action-fill: rgba(0, 0, 0, 0.05);
+  --settings-action-text: rgba(0, 0, 0, 0.6);
+  --settings-hover-fill: rgba(0, 0, 0, 0.1);
+  --settings-hover-border: rgba(0, 0, 0, 0.25);
+  --settings-hover-text: rgba(0, 0, 0, 0.8);
+  position: absolute;
+  z-index: 1;
+  top: calc(100% + 8px);
+  right: 0;
+  box-sizing: border-box;
+  width: min(222px, calc(100vw - 32px));
+  max-height: 72vh;
+  overflow-y: auto;
+  padding: 8px 0 3px;
+  border: 1px solid rgba(255, 255, 255, 0.60);
+  border-radius: 14px;
+  background: #fafbfd;
+  color: var(--text);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  font-size: 0.75rem;
+  white-space: normal;
+  animation: crmSettingsIn 180ms ease-out;
+}
+@keyframes crmSettingsIn {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+}
+#crm_root .crm-settings-panel[hidden],
+#crm_root .crm-settings-panel [hidden] { display: none; }
+#crm_root .crm-settings-section {
+  margin: 0;
+  padding: 0 11px 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+#crm_root .crm-settings-section + .crm-settings-section {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--settings-divider);
+}
+#crm_root .crm-settings-panel h2 {
+  margin: 0;
+  padding: 2px 0;
+  border: 0;
+  color: var(--settings-caption);
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+}
+#crm_root .crm-update-versions {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 3px 8px;
+  margin: 4px 0 0;
+}
+#crm_root .crm-update-versions dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+#crm_root .crm-update-versions dt svg { width: 12px; height: 12px; opacity: 0.65; }
+#crm_root .crm-update-versions dd {
+  margin: 0;
+  justify-self: end;
+  max-width: 100%;
+  text-align: right;
+  overflow-wrap: anywhere;
+  font: 600 0.78rem/1.4 ui-monospace, monospace;
+  letter-spacing: 0.3px;
+}
+#crm_root .crm-update-status {
+  padding: 4px 0 2px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-style: italic;
+  line-height: 1.4;
+}
+#crm_root .crm-update-status[data-state]:not([data-state="checking"]) {
+  font-style: normal;
+  font-weight: 500;
+}
+#crm_root .crm-update-status[data-state="update-available"] { color: #9a5800; }
+#crm_root .crm-update-status[data-state="up-to-date"] { color: #22723a; }
+#crm_root .crm-update-status[data-state="error"] { color: #b42335; }
+#crm_root .crm-update-status::before { font-weight: 700; }
+#crm_root .crm-update-status[data-state="update-available"]::before { content: '↗ '; }
+#crm_root .crm-update-status[data-state="up-to-date"]::before { content: '✓ '; }
+#crm_root .crm-update-status[data-state="error"]::before { content: '⚠ '; }
+#crm_root .crm-settings-options,
+#crm_root .crm-update-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+#crm_root .crm-settings-options { padding-top: 3px; }
+#crm_root .crm-update-actions { padding: 6px 0 2px; }
+#crm_root .crm-settings-panel .crm-settings-btn:not([hidden]) { display: inline-flex; }
+#crm_root .crm-settings-panel .crm-settings-btn {
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid rgba(var(--settings-ink), 0.14);
+  border-radius: 5px;
+  background: var(--settings-action-fill);
+  box-shadow: none;
+  color: var(--settings-action-text);
+  font-family: inherit;
+  font-size: 0.7rem !important; /* LuCI Bootstrap forces native button size on phones. */
+  font-weight: 600;
+  line-height: 1.4;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease, opacity 150ms ease, transform 100ms ease;
+}
+#crm_root .crm-settings-options .crm-settings-btn {
+  /* Poll width and shared height are 85% of the previous 50.75 × 26px boxes. */
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  width: 43.14px;
+  min-width: 0;
+  min-height: 22.1px;
+  padding: 2px 6px;
+}
+#crm_root #settings_unit_options .crm-settings-btn { width: 79.95px; }
+#crm_root .crm-settings-panel .crm-settings-btn:hover {
+  background: var(--settings-hover-fill);
+  border-color: var(--settings-hover-border) !important;
+  box-shadow: none;
+  color: var(--settings-hover-text);
+  text-decoration: none;
+}
+#crm_root .crm-settings-panel .crm-settings-btn[aria-pressed="true"] {
+  background: rgba(var(--clr-accent), 0.20);
+  color: var(--settings-accent-text);
+  border-color: rgba(var(--clr-accent), 0.65) !important;
+}
+#crm_root .crm-settings-panel .crm-settings-btn.crm-fast-poll { color: var(--settings-fast-poll-text); }
+#crm_root .crm-settings-trigger:focus-visible,
+#crm_root .crm-settings-panel .crm-settings-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+#crm_root .crm-settings-panel .crm-settings-btn:active { transform: scale(0.97); }
+#crm_root .crm-settings-panel .crm-settings-btn[aria-disabled="true"] { opacity: 0.5; cursor: wait; }
+#crm_root #update_check_btn[aria-disabled="true"] svg { animation: spin 1s linear infinite; }
+#crm_root .crm-settings-note { margin-top: 4px; color: var(--muted); font-size: 0.65rem; }
+#crm_root .crm-poll-warning { color: var(--settings-fast-poll-text); }
+@media (prefers-reduced-motion: reduce) {
+  #crm_root .crm-settings-panel, #crm_root #update_check_btn[aria-disabled="true"] svg { animation: none; }
+}
 
 #crm_root .dd-panel button.opt {
   display: flex;
@@ -301,14 +458,12 @@
   border-radius: 0 3px 3px 0;
 }
 
-/* Frequency suffix in interface labels */
 #crm_root .dd-panel button.opt .freq-part,
 #crm_root .label .freq-part {
   font-size: 0.85em;
   opacity: 0.9;
 }
 
-/* Scrollable interface lists */
 #crm_root #ifacePanel_pc.dd-panel,
 #crm_root #ifacePanel_mob.dd-panel {
   min-width: 100px;
@@ -327,7 +482,6 @@
   border-radius: 99px;
 }
 
-/* Desktop interface list */
 #crm_root #ifacePanel_pc.dd-panel { width: max-content; max-width: 260px; z-index: 10000; }
 #crm_root #ifacePanel_pc.dd-panel button.opt {
   justify-content: flex-start;
@@ -336,7 +490,6 @@
   padding: 3px 8px;
   white-space: nowrap;
 }
-/* Combined entries use the interface colour. */
 #crm_root #ifacePanel_pc.dd-panel button.opt-combined {
   color: rgba(var(--clr-iface), 0.9) !important;
   font-style: italic;
@@ -355,7 +508,6 @@
   font-style: normal;
 }
 
-/* Mobile interface list */
 #crm_root #ifacePanel_mob.dd-panel { width: max-content; max-width: 160px; font-size: 9px; z-index: 10001 !important; scrollbar-width: thin; scrollbar-color: rgba(128,128,128,0.3) transparent; }
 #crm_root #ifacePanel_mob.dd-panel::-webkit-scrollbar { width: 3px; }
 #crm_root #ifacePanel_mob.dd-panel::-webkit-scrollbar-track { background: transparent; }
@@ -366,7 +518,6 @@
   padding: 2px 5px;
   white-space: nowrap;
 }
-/* Use the same combined-entry colours on mobile. */
 #crm_root #ifacePanel_mob.dd-panel button.opt-combined {
   color: rgba(var(--clr-iface), 0.9) !important;
   font-style: italic;
@@ -387,7 +538,6 @@
 
 /* Shared card styles */
 
-/* Wi-Fi band badges */
 #crm_root .band-title-wrap {
   display: flex;
   align-items: center;
@@ -414,7 +564,6 @@
 #crm_root .freq-badge-5  { background: rgba(var(--clr-5), 0.08);  border: 1px solid rgba(var(--clr-5), 0.15);  color: rgba(var(--clr-5), 1); }
 #crm_root .freq-badge-6  { background: rgba(var(--clr-6), 0.08);  border: 1px solid rgba(var(--clr-6), 0.15);  color: rgba(var(--clr-6), 1); }
 
-/* SSID labels */
 #crm_root .ssid-badge {
   display: inline-flex;
   align-items: center;
@@ -432,7 +581,6 @@
 #crm_root .ssid-badge-5  { background: transparent; border: 1px solid transparent; color: rgba(var(--clr-5),  1); }
 #crm_root .ssid-badge-6  { background: transparent; border: 1px solid transparent; color: rgba(var(--clr-6),  1); }
 
-/* LAN and interface titles share sizing, but not colour. */
 #crm_root .lan-title-badge,
 #crm_root .iface-title-badge {
   display: inline-flex;
@@ -451,7 +599,6 @@
 #crm_root .lan-title-badge   { color: rgba(var(--clr-lan),   0.9); }
 #crm_root .iface-title-badge { color: rgba(var(--clr-iface), 0.9); }
 
-/* Link-state indicator */
 #crm_root .iface-oper {
   display: inline-block;
   width: 6px; height: 6px;
@@ -462,7 +609,6 @@
 #crm_root .iface-oper.up   { background: #28a745; }
 #crm_root .iface-oper.down { background: #ef4444; }
 
-/* Title text shared by both layouts */
 #crm_root .band-ssid,
 #crm_root .mobile-panel .panel-title,
 #crm_root .band-title {
@@ -473,7 +619,6 @@
 }
 #crm_root .band-ssid { line-height: 1; }
 
-/* Panel footer */
 #crm_root .panel-foot {
   display: flex;
   padding: 0 10px;
@@ -497,7 +642,6 @@
   padding-right: 10px;
 }
 
-/* No-client placeholder */
 #crm_root .empty {
   color: var(--muted);
   font-size: 13px;
@@ -520,7 +664,6 @@
 #crm_root .band-6.empty-panel         { border: 1px dashed rgba(var(--clr-6), 0.15) !important; border-radius: var(--radius-lg); }
 #crm_root .bridge-ap-band.empty-panel { border: 1px dashed rgba(var(--clr-bridge), 0.15) !important; border-radius: var(--radius-lg); }
 
-/* Waiting animation */
 #crm_root .empty-pulse {
   display: flex;
   flex-direction: column;
@@ -585,7 +728,6 @@
   margin-bottom: 0;
 }
 
-/* Bridge identity and device count */
 #crm_root .bridge-client-count { font-size: 11px; font-weight: 600; color: var(--muted); margin-top: 2px; }
 #crm_root .bridge-device-mac   { font-size: 9.5px; font-family: monospace; font-weight: 400; color: var(--muted); opacity: 0.8; margin-top: 0px; max-width: 156px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 
@@ -626,16 +768,13 @@
 #crm_root .sub-client-ipmac:hover { opacity: 1; color: var(--text); }
 #crm_root .sub-clients-header    { font-size: 9px; font-weight: 700; letter-spacing: 0.7px; text-transform: uppercase; color: var(--muted); opacity: 0.55; margin-bottom: 2px; padding: 0 2px 0 8px; border-left: 2px solid rgba(var(--clr-accent), 0.3); }
 
-/* Inline rate icons */
 #crm_root .label-icon-left,
 #crm_root .label-icon-right { display: inline-flex; align-items: center; }
 #crm_root .icon-small       { width: 14px; height: 14px; display: inline-block; }
 #crm_root .icon-small svg   { width: 90%; height: 90%; display: block; }
 
-/* Bridge/AP panel border */
 #crm_root .bridge-ap-band { border: 2px solid rgba(var(--clr-bridge), 0.15) !important; background: transparent !important; }
 
-/* Panel borders follow the band colour. */
 #crm_root .band-lan   { background: transparent !important; border: 2px solid rgba(var(--clr-lan),   0.15) !important; outline: none !important; }
 #crm_root .band-iface { background: transparent !important; border: 2px solid rgba(var(--clr-iface), 0.15) !important; outline: none !important; }
 #crm_root .band-24    { background: transparent !important; border: 2px solid rgba(var(--clr-24),    0.15) !important; outline: none !important; }
@@ -643,7 +782,7 @@
 #crm_root .band-6     { background: transparent !important; border: 2px solid rgba(var(--clr-6),     0.15) !important; outline: none !important; }
 
 
-/* Mobile cards (portrait, below 980px) */
+/* Mobile cards */
 @media screen and (max-width: 979px) and (orientation: portrait) {
 
   #crm_root .pc-bands { display: none !important; }
@@ -706,7 +845,6 @@
     gap: 4px;
   }
 
-  /* Match header backgrounds to their bands. */
   #crm_root .mobile-panel.band-24 .panel-head         { background: rgba(var(--clr-24),     0.15); }
   #crm_root .mobile-panel.band-5 .panel-head          { background: rgba(var(--clr-5),      0.15); }
   #crm_root .mobile-panel.band-6 .panel-head          { background: rgba(var(--clr-6),      0.15); }
@@ -715,19 +853,15 @@
   #crm_root .mobile-panel.bridge-ap-band .panel-head  { background: rgba(var(--clr-bridge), 0.15); }
   #crm_root .mobile-panel.empty-panel .panel-head     { padding: 3px 12px; }
 
-  /* Full-size bridge badge in the mobile heading */
   #crm_root .mobile-panel .band-title-wrap .hint-badge-bridge {
     font-size: 15px !important;
   }
 
-  /* Align LAN and interface titles. */
   #crm_root .mobile-panel.band-iface .panel-title { margin-left: 2px; }
   #crm_root .mobile-panel.band-lan .panel-title   { margin-left: 2px; }
 
-  /* Client list spacing */
   #crm_root .list { display: block; padding: 12px 10px 2px; }
 
-  /* Mobile client card */
   #crm_root .client {
     position: relative;
     background: var(--glass-bg);
@@ -793,7 +927,6 @@
   }
   
 
-  /* Wi-Fi signal indicator */
   #crm_root .top-dot {
     position: absolute;
     top: 8px; right: 10px;
@@ -809,7 +942,6 @@
   #crm_root .wifi-icon-pc svg       { width: auto; height: auto; max-width: 100%; max-height: 100%; display: block; }
   #crm_root .signal-text            { font-size: 7px; color: var(--muted); font-family: monospace; line-height: 1; }
 
-  /* Client identity */
   #crm_root .client-top {
     display: flex;
     flex-direction: column;
@@ -847,7 +979,6 @@
     padding: 4px 0 3px;
   }
 
-  /* Rx/Tx pills */
   #crm_root .rates { display: flex; gap: 1px; align-items: center; justify-content: center; }
   #crm_root .rate {
     display: flex;
@@ -893,7 +1024,6 @@
   #crm_root .rx-rate-mobile small .label-icon-left  { margin-right: -3px; }
   #crm_root .tx-rate-mobile small .label-icon-right { margin-left:  -3px; }
 
-  /* Keep stats below the pills, not inside them. */
   #crm_root .rate .rate-stats { display: none; }
   #crm_root .rate-stats-row {
     display: flex;
@@ -915,7 +1045,6 @@
   #crm_root .rate-stats-row .rx-stats,
   #crm_root .rate-stats-row .tx-stats { color: var(--muted); }
 
-  /* Totals revealed on expansion */
   #crm_root .totals {
     height: 0;
     opacity: 0;
@@ -954,7 +1083,6 @@
     border: 1px solid rgba(var(--clr-accent), 0.1);
   }
 
-  /* Graph revealed on expansion */
   #crm_root .graph-mobile {
     box-sizing: border-box;
     display: block;
@@ -981,22 +1109,20 @@
     border-radius: var(--radius-sm);
   }
 
-  /* Compact text and controls */
   #crm_root .total-text   { font-size: 8px; margin-bottom: 4px; }
   #crm_root .band-ssid    { font-size: 13px; font-weight: 600; }
   #crm_root .controls-row { gap: 4px; }
   #crm_root .mobile-panel .client:first-child { margin-top: 4px; }
 
-  /* Badge spacing on small screens */
   #crm_root .freq-badge                        { padding: 2px 5px 1px; }
   #crm_root .ssid-badge                        { padding: 2px 10px; line-height: 1.2; }
   #crm_root .lan-title-badge                   { padding: 2px 10px; line-height: 1.2; }
   #crm_root .iface-title-badge                 { padding: 2px 10px; line-height: 1.2; }
   #crm_root .port-badge                        { padding: 2px 5px 1px; line-height: 1.1; margin-top: -1.5px !important; }
 
-} /* Mobile portrait */
+}
 
-/* Desktop cards (980px and up, or landscape) */
+/* Desktop cards */
 @media screen and (min-width: 980px), screen and (orientation: landscape) {
 
   #crm_root .grid     { display: none !important; }
@@ -1005,7 +1131,6 @@
   #crm_root #iface_rates_wrap .band         { display: block !important; }
   #crm_root .h-left h1 { font-size: 24px; }
 
-  /* Desktop band container */
   #crm_root .band {
     background: var(--glass-bg);
     border-radius: var(--radius-lg);
@@ -1025,7 +1150,6 @@
     z-index: 10;
   }
 
-  /* Desktop band heading */
   #crm_root .band-head {
     display: flex;
     justify-content: space-between;
@@ -1052,7 +1176,6 @@
 
   #crm_root .band-inner { padding-top: 12px; }
 
-  /* Desktop title layout */
   #crm_root .band-title {
     display: flex;
     align-items: center;
@@ -1062,7 +1185,6 @@
     position: relative;
   }
 
-  /* Larger title badges on desktop */
   #crm_root .lan-title-badge {
     font-size: 16px;
     padding: 2px 10px;
@@ -1103,11 +1225,9 @@
 
   #crm_root .panel-count { padding-right: 4px; }
 
-  /* Space between desktop cards */
   #crm_root .client-wrapper             { position: relative; margin-bottom: 18px; z-index: 1; }
   #crm_root .client-wrapper:first-child { margin-top: 4px; }
 
-  /* Desktop client card */
   #crm_root .client {
     display: grid;
     grid-template-columns: 100px 0.8fr 1.2fr;
@@ -1172,7 +1292,6 @@
     box-shadow: 0 0 18px rgba(var(--clr-accent), 0.4) !important;
   }
   
-  /* Client identity column */
   #crm_root .left-stack {
     grid-column: 1;
     grid-row: 1 / 3;
@@ -1215,7 +1334,6 @@
   #crm_root .signal-text-pc  { font-size: 11px; color: var(--muted); margin: 0; line-height: 1; white-space: nowrap; }
   #crm_root .lan-port-label-pc { position: absolute; font-family: monospace; font-size: 11px; color: var(--muted); left: 4px; bottom: 2px; }
 
-  /* Receive/transmit column */
   #crm_root .rates-wrapper {
     grid-column: 2;
     grid-row: 1 / 3;
@@ -1292,7 +1410,6 @@
   #crm_root .icon     { width: 14px; height: 14px; display: inline-block; }
   #crm_root .icon svg { width: 100%; height: 100%; display: block; }
 
-  /* Traffic graph column */
   #crm_root .graph {
     grid-column: 3;
     grid-row: 1 / 3;
@@ -1324,7 +1441,6 @@
     }
   }
 
-  /* Full-width totals below the card */
   #crm_root .pc-totals {
     grid-column: 1 / -1;
     height: 0;
@@ -1351,9 +1467,9 @@
     margin-top: 0;
   }
 
-} /* Desktop and landscape */
+}
 
-/* Loading state and fast-poll warning */
+/* Loading and fast-poll warning */
 #loading-overlay {
   position: fixed;
   inset: 0;
@@ -1400,7 +1516,6 @@
 }
 #poll-warn-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-/* Keyframes */
 @keyframes hdrSweep {
   0%   { transform: scaleX(0); transform-origin: left;  opacity: 0.5; }
   48%  { transform: scaleX(1); transform-origin: left;  opacity: 1;   }
@@ -1427,29 +1542,38 @@
     --tx-color:     rgba(60, 170, 60, 0.85);
   }
 
-  /* Header colours */
   #crm_root header           { border-color: var(--line); border-bottom-color: rgba(var(--clr-white), 0.09); }
   #crm_root #last            { color: rgba(31, 180, 241, 0.4); }
   #crm_root #forceRefreshBtn          { border-color: rgba(var(--clr-accent), 0.35); }
   #crm_root #forceRefreshBtn:hover    { color: rgba(var(--clr-white), 1); border-color: rgba(var(--clr-accent), 0.70); }
 
-  /* Dropdown label colours */
-  #crm_root .select-mini .trigger .label,
-  #crm_root .select-mini .trigger #autoLabel,
-  #crm_root .select-mini .trigger #unitLabel                 { color: rgba(var(--clr-white), 0.75); }
+  #crm_root .select-mini .trigger .label { color: rgba(var(--clr-white), 0.75); }
   #crm_root .select-mini .trigger:hover .label,
-  #crm_root .select-mini .trigger:hover #autoLabel,
-  #crm_root .select-mini .trigger:hover #unitLabel,
-  #crm_root .select-mini .trigger.glow .label,
-  #crm_root .select-mini .trigger.glow #autoLabel,
-  #crm_root .select-mini .trigger.glow #unitLabel            { color: rgba(var(--clr-white), 1); }
+  #crm_root .select-mini .trigger.glow .label { color: rgba(var(--clr-white), 1); }
 
-  /* Dark dropdown background */
   #crm_root .dd-panel {
     background: #222222;
     border-color: rgba(var(--clr-accent), 0.40);
     box-shadow: 0 6px 20px rgba(var(--clr-abyss), 0.65);
   }
+  #crm_root .crm-settings-panel {
+    --settings-ink: var(--clr-white);
+    --settings-accent-text: #add7ff;
+    --settings-fast-poll-text: #fca5a5;
+    --settings-caption: rgba(255, 255, 255, 0.52);
+    --settings-divider: rgba(255, 255, 255, 0.06);
+    --settings-action-fill: rgba(255, 255, 255, 0.06);
+    --settings-action-text: rgba(255, 255, 255, 0.65);
+    --settings-hover-fill: rgba(255, 255, 255, 0.12);
+    --settings-hover-border: rgba(255, 255, 255, 0.28);
+    --settings-hover-text: rgba(255, 255, 255, 0.85);
+    background: #222222;
+    border-color: rgba(255, 255, 255, 0.10);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+  #crm_root .crm-update-status[data-state="update-available"] { color: var(--warning); }
+  #crm_root .crm-update-status[data-state="up-to-date"] { color: #72d593; }
+  #crm_root .crm-update-status[data-state="error"] { color: #f5848f; }
   #crm_root .dd-panel button.opt          { color: rgba(230, 238, 248, 0.50); }
   #crm_root .dd-panel button.opt:hover    { background: rgba(var(--clr-accent), 0.12); color: rgba(230, 238, 248, 0.92); }
   #crm_root .dd-panel button.opt.selected         { background: rgba(var(--clr-accent), 0.18); color: #64b8ff; }
@@ -1459,14 +1583,12 @@
   #crm_root #ifacePanel_pc.dd-panel button.opt-combined,
   #crm_root #ifacePanel_mob.dd-panel button.opt-combined { color: rgba(var(--clr-iface), 0.9) !important; }
 
-  /* Dim frequency suffixes in the dark theme. */
   #crm_root .dd-panel button.opt .freq-part,
   #crm_root .label .freq-part {
     font-size: 0.85em;
     opacity: 0.8;
   }
 
-  /* Band badge colours */
   #crm_root .ssid-badge-24,
   #crm_root .ssid-badge-5,
   #crm_root .ssid-badge-6            { background: transparent; border-color: transparent; color: var(--text); }
@@ -1476,35 +1598,29 @@
   #crm_root .lan-title-badge         { background: transparent; border-color: transparent; color: var(--text); padding: 2px 10px; }
   #crm_root .iface-title-badge       { background: transparent; border-color: transparent; color: rgba(var(--clr-white), 0.9); padding: 2px 10px; }
 
-  /* Sub-client row backgrounds */
   #crm_root .sub-client-row          { background: rgba(var(--clr-white), 0.02); }
   #crm_root .sub-client-row:hover    { background: rgba(var(--clr-white), 0.06); }
   
-  /* Sub-client list background */
   #crm_root .pc-totals .inner[data-has-sub-clients] > .sub-clients,
   #crm_root .totals .totals-inner[data-has-sub-clients] > .sub-clients {
     background: rgba(var(--clr-white), 0.01);
     border-color: rgba(var(--clr-white), 0.06);
   }
   
-  /* Sub-client heading */
   #crm_root .sub-clients-header {
     border-left-color: rgba(var(--clr-accent), 0.2);
     color: rgba(var(--clr-white), 0.7);
   }
 
-  /* Brighten clickable identities on hover. */
   #crm_root .left-stack .mac:hover,
   #crm_root .host-mac-mobile:hover,
   #crm_root .sub-client-ipmac:hover {
     color: rgba(var(--clr-white), 1);
   }
 
-  /* Totals background */
   #crm_root .totals .totals-inner    { background: rgba(var(--clr-white), 0.02); }
   #crm_root .pc-totals .inner        { background: rgba(var(--clr-white), 0.02); }
   
-  /* Bridge totals and device lists have separate backgrounds. */
   #crm_root .pc-totals .inner[data-has-sub-clients] {
     background: transparent;
   }
@@ -1512,7 +1628,6 @@
     background: transparent;
   }
   
-  /* Background behind bridge totals */
   #crm_root .pc-totals .inner[data-has-sub-clients] > [data-role="totals-row"] {
     background: rgba(var(--clr-white), 0.02);
   }
@@ -1520,7 +1635,6 @@
     background: rgba(var(--clr-white), 0.02);
   }
 
-  /* Subtle band borders */
   #crm_root .bridge-ap-band          { border: 1px solid rgba(var(--clr-bridge), 0.12) !important; }
   #crm_root .band-lan                { border: 1px solid rgba(var(--clr-lan),    0.12) !important; }
   #crm_root .band-iface              { border: 1px solid rgba(var(--clr-iface),  0.12) !important; }
@@ -1528,19 +1642,16 @@
   #crm_root .band-5                  { border: 1px solid rgba(var(--clr-5),      0.12) !important; }
   #crm_root .band-6                  { border: 1px solid rgba(var(--clr-6),      0.12) !important; }
 
-  /* Use a thinner border in the dark theme. */
   #crm_root .client {
     border: 1px solid var(--glass-border) !important;
   }
 
-  /* Dashed borders for empty bands */
   #crm_root .band-lan.empty-panel        { border: 1px dashed rgba(var(--clr-lan), 0.12) !important; border-radius: var(--radius-lg); }
   #crm_root .band-24.empty-panel         { border: 1px dashed rgba(var(--clr-24), 0.12) !important; border-radius: var(--radius-lg); }
   #crm_root .band-5.empty-panel          { border: 1px dashed rgba(var(--clr-5), 0.12) !important; border-radius: var(--radius-lg); }
   #crm_root .band-6.empty-panel          { border: 1px dashed rgba(var(--clr-6), 0.12) !important; border-radius: var(--radius-lg); }
   #crm_root .bridge-ap-band.empty-panel  { border: 1px dashed rgba(var(--clr-bridge), 0.12) !important; border-radius: var(--radius-lg); }
 
-  /* Device hints and port labels */
   #crm_root .hint-badge-bridge     { background: rgba(var(--clr-bridge), 0.18); border: 1px solid rgba(var(--clr-bridge), 0.3); color: #a5b4fc; }
   #crm_root .hint-badge-subap      { background: rgba(var(--clr-bridge), 0.12); border: 1px solid rgba(var(--clr-bridge), 0.3); color: #a5b4fc; padding: 0px 5px; font-size: 8px; }
   #crm_root .hint-badge-router_oui { background: rgba(245,158,11,0.18); border: 1px solid transparent; color: #fbbf24; }
@@ -1548,15 +1659,13 @@
   #crm_root .hint-badge-eth_issue  { background: rgba(239,68,68,0.16);  border: 1px solid transparent; color: #fca5a5; font-weight: 700; }
   #crm_root .port-badge            { background: rgba(var(--clr-bridge), 0.20); border: 1px solid rgba(var(--clr-bridge), 0.2); color: #a5b4fc; }
 
-  /* Only the band heading gets white bridge text.
-     Leave the smaller LAN-card hints and port badges alone. */
+  /* Only the heading's bridge badge gets white text. */
   #crm_root .band-title-wrap .hint-badge-bridge {
     background: rgba(var(--clr-bridge), 0.28);
     border: 1px solid transparent;
     color: rgba(var(--clr-white), 0.92);
   }
 
-  /* Rx/Tx pill colours */
   #crm_root .rx, #crm_root .rx-rate-mobile { border-color: rgba(74, 140, 200, 0.85); }
   #crm_root .tx, #crm_root .tx-rate-mobile { border-color: rgba(60, 170,  60, 0.85); }
   #crm_root .rx, #crm_root .tx,
@@ -1564,7 +1673,6 @@
   #crm_root .rx:hover, #crm_root .tx:hover,
   #crm_root .rate:hover { background: rgba(255,255,255,0.055) !important; }
 
-  /* Keep rate values in the normal text colour. */
   #crm_root .rx .rate-number,
   #crm_root .tx .rate-number,
   #crm_root .rx-rate-mobile strong,
@@ -1572,7 +1680,6 @@
     color: var(--text);
   }
 
-  /* Desktop header tints */
   #crm_root .band-24 .band-head          { background: rgba(var(--clr-24),     0.12); }
   #crm_root .band-5 .band-head           { background: rgba(var(--clr-5),      0.12); }
   #crm_root .band-6 .band-head           { background: rgba(var(--clr-6),      0.12); }
@@ -1580,7 +1687,6 @@
   #crm_root .band-iface .band-head       { background: rgba(var(--clr-iface),  0.12); }
   #crm_root .band.bridge-ap-band .band-head { background: rgba(var(--clr-bridge), 0.12); }
 
-  /* Mobile header tints */
   #crm_root .mobile-panel.band-24 .panel-head         { background: rgba(var(--clr-24),     0.12); }
   #crm_root .mobile-panel.band-5 .panel-head          { background: rgba(var(--clr-5),      0.12); }
   #crm_root .mobile-panel.band-6 .panel-head          { background: rgba(var(--clr-6),      0.12); }
@@ -1588,15 +1694,12 @@
   #crm_root .mobile-panel.band-iface .panel-head      { background: rgba(var(--clr-iface), 0.12); }
   #crm_root .mobile-panel.bridge-ap-band .panel-head  { background: rgba(var(--clr-bridge), 0.12); }
 
-  /* Keep dark-theme title alignment consistent. */
   #crm_root .mobile-panel.band-iface .panel-title { margin-left: 2px; }
   #crm_root .mobile-panel.band-lan .panel-title   { margin-left: 2px; }
 
-  /* Compact empty mobile panels */
   #crm_root .mobile-panel.empty-panel .panel-head    { padding: 4px 12px; }
   #crm_root .mobile-panel.empty-panel .panel-foot    { display: none !important; }
 
-  /* Graph surfaces use the card colours with a softer border. */
   #crm_root .graph {
     border: 1px solid rgba(255, 255, 255, 0.07);
     box-shadow: 2px 8px 16px rgba(0, 0, 0, 0.3);
@@ -1609,33 +1712,19 @@
 
 }
 
-/* Small-screen controls (portrait, below 980px) */
+/* Small-screen controls */
 @media screen and (max-width: 979px) and (orientation: portrait) {
   #crm_root header { height: auto; min-height: 52px; padding: 7px 12px; }
   #crm_root .select-mini .trigger { padding: 2px 6px; }
-  #crm_root .select-mini .trigger .label,
-  #crm_root .select-mini .trigger #autoLabel,
-  #crm_root .select-mini .trigger #unitLabel { font-size: 10px; }
+  #crm_root .select-mini .trigger .label { font-size: 10px; }
   #crm_root #last { font-size: 9px; }
   #crm_root #forceRefreshBtn { padding: 2px 6px !important; font-size: 10px !important; height: auto !important; line-height: 1.2 !important; gap: 2px !important; }
   #crm_root #forceRefreshBtn .refresh-icon svg { width: 9px; height: 9px; }
-  #crm_root #unitPanel.dd-panel button.opt { font-size: 8px !important; padding: 4px 6px; white-space: nowrap; }
-  #crm_root #autoPanel.dd-panel button.opt { font-size: 12px !important; padding: 5px 8px; white-space: nowrap; }
-  #crm_root #unitPanel.dd-panel,
-  #crm_root #autoPanel.dd-panel { min-width: 100%; }
   #crm_root .empty-panel .panel-title,
   #crm_root .empty-panel .band-title { color: var(--muted); margin-top: -1px; }
   #crm_root .empty-panel .total-text { color: var(--muted); margin-bottom: 0; margin-top: -1px; }
   #crm_root .empty-panel .panel-foot { display: none !important; }
 
-}
-
-/* Desktop dropdown sizing */
-@media screen and (min-width: 980px), screen and (orientation: landscape) {
-  #crm_root #unitPanel.dd-panel button.opt { font-size: 10px; padding: 5px 8px; white-space: nowrap; }
-  #crm_root #autoPanel.dd-panel button.opt { font-size: 12px; padding: 5px 8px; white-space: nowrap; }
-  #crm_root #unitPanel.dd-panel,
-  #crm_root #autoPanel.dd-panel { min-width: 100%; }
 }
 
 /* Device hints and bridge port labels */
@@ -1658,12 +1747,10 @@
 #crm_root .hint-badge-gateway    { background: rgba(239,68,68,0.12);  border: 1px solid transparent; color: #ef4444; }
 #crm_root .hint-badge-eth_issue  { background: rgba(239,68,68,0.10);  border: 1px solid transparent; color: #ef4444; font-weight: 700; }
 
-/* No visible border on the light-theme bridge heading. */
 #crm_root .band-title-wrap .hint-badge-bridge {
   border: 1px solid transparent;
 }
 
-/* Bridge port badge, sized like the frequency badge */
 #crm_root .port-badge {
   display: inline-flex;
   align-items: center;
